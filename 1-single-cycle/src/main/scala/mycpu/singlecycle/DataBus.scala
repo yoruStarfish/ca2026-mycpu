@@ -42,8 +42,8 @@ class DataBus(regions: Seq[(Long, Long)]) extends Module {
     device.req.bits  := io.core.req.bits
   }
   when(select.reduce(_ || _)) {
-    io.core.req.ready  := Mux1H(select, io.devices.map(_.req.ready))
-    io.core.resp.valid := io.core.req.valid
+    io.core.req.ready  := Mux1H(select, io.devices.map(_.req.ready)) // request
+    io.core.resp.valid := Mux1H(select, io.devices.map(_.resp.valid)) // response
     io.core.resp.bits  := Mux1H(select, io.devices.map(_.resp.bits))
   }.otherwise {
     io.core.req.ready       := true.B
