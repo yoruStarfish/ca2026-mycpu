@@ -18,12 +18,12 @@ import chisel3.util._
 class WriteBack extends Module {
   val io = IO(new Bundle {
     val commit       = Input(Bool())
-    val rd_write     = Input(Bool())
+    val rd_write     = Input(Bool()) // 這種指令會不會寫 rd（decode 判斷）
     val rd           = Input(UInt(5.W))
-    val rd_source    = Input(RdSource())
+    val rd_source    = Input(RdSource()) // 結果從哪裡來：RdSource.Alu、RdSource.Load 或 RdSource.Link
     val alu_result   = Input(UInt(32.W))
     val load_value   = Input(UInt(32.W))
-    val pc_plus4     = Input(UInt(32.W))
+    val pc_plus4     = Input(UInt(32.W)) // IF
     val reg_wen      = Output(Bool())
     val reg_wdata    = Output(UInt(32.W))
     val retire_rd    = Output(UInt(5.W))
@@ -35,8 +35,24 @@ class WriteBack extends Module {
   // exactly in a cycle in which the architectural state of some register changes because of
   // this instruction, and the retire record below reports that change (bootcamp 5.4; handout
   // §T1.2 and §T1.7).
-  val value = ?
-  val changes = ?
+
+  // 決定要寫回暫存器的值是什麼（value），以及這個 cycle 暫存器是否真的會被改變（changes）
+
+  // 1. Alu, Load, Link
+  val value = MuxLookup(io.rd_source, io.alu_result)(
+    Seq(
+      RdSource.Load -> io.load_value,
+      RdSource.Link -> io.pc_plus4 // 跳躍指令要存返回位址
+    )
+  )
+
+  // 2. 暫存器是否真的會被改變（changes）
+  /*
+  - io.rd_write: 這種指令本來就會寫rd，例如sw, beq沒有rd
+  - io.commit: 指令這個cycle正常完成 (指令完成且沒有halt)
+  - io.rd不是0
+  */
+  val changes = io.rd_write && io.commit && io.rd =/= 0.U
 
   io.reg_wen      := changes
   io.reg_wdata    := value

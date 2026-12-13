@@ -53,6 +53,11 @@ class InstructionDecode extends Module {
   decoder.io.inst := io.inst
   val ctrl = decoder.io.ctrl
 
+  /*
+  ctrl.legal：這個 word 是否符合 RV32I 表裡的某一列。
+  ctrl.kind：Alu, Load, Store, Branch, Jal, Jalr, Fence, Ecall, Ebreak 其中之一
+  */
+
   val imm_gen = Module(new riscv.ImmGen)
   imm_gen.io.inst   := io.inst
   imm_gen.io.format := ctrl.immFormat
@@ -81,9 +86,29 @@ class InstructionDecode extends Module {
   // ("Zifencei") says which fields of the word make it a FENCE.I and what to do with the others.
   // `is_kind(k)`: the word is an instruction of kind `k`. Mind what the table's fields hold for a
   // word that it does not cover (bootcamp 5.3; handout §T1.6).
-  val is_fence_i = ?
-  d.legal := ?
-  def is_kind(k: Kind.Type): Bool = ?
+
+  /*
+  fence 資料的 load/store 順序，主要給多核心使用 RV32I 本體
+  fence.i 指令和資料之間的一致性 Zifencei 擴充
+  */
+
+  val is_fence_i = (io.inst(14, 12) === "b001".U && io.inst(6, 0) === "b0001111".U)
+
+  /*
+  d.legal      → CPU 用它決定要不要 halt (cause = Illegal)       [Exercise 1.9 會用到]
+  is_kind(k)   → 產生 d.load / d.store / d.branch / d.jal / d.jalr / d.ecall / d.ebreak
+                ├ d.load, d.store  → MemoryAccess：要不要對記憶體發 request
+                ├ d.branch/jal/jalr→ Execute：要不要 redirect PC
+                └ d.ecall/ebreak   → CPU：halt (cause = Ecall/Ebreak)
+  */
+
+  d.legal := ctrl.legal || is_fence_i // 這串 bit 是不是這顆 CPU 會執行的指令
+  // d.legal = 0 時，CPU 會 halt，原因是 Illegal
+
+  // kind等於k且 kind可以信
+  def is_kind(k: Kind.Type): Bool = {
+    ctrl.kind === k && ctrl.legal
+  }
 
   d.load   := is_kind(Kind.Load)
   d.store  := is_kind(Kind.Store)
@@ -94,5 +119,22 @@ class InstructionDecode extends Module {
   d.ebreak := is_kind(Kind.Ebreak)
 
   d.rd_write  := is_kind(Kind.Alu) || d.load || d.jal || d.jalr
-  d.rd_source := Mux(d.load, RdSource.Load, Mux(d.jal, RdSource.Link, RdSource.Alu))
+  d.rd_source := Mux(d.load, RdSource.Load, Mux(d.jal || d.jalr, RdSource.Link, RdSource.Alu))
+
+  /*
+  io.inst (32 bit)
+ │
+ ├─(A) 直接切 bit ─────────────► d.rs1, d.rs2, d.rd, d.funct3      第 71–74 行
+ │
+ ├─(B) 交給別的模組翻譯
+ │     ├ riscv.ImmGen ─────────► d.imm (立即數)                   第 55–57、75 行
+ │     └ riscv.Decoder (查表) ─► ctrl.legal, ctrl.kind,           第 51–53 行
+ │                               ctrl.aluOp, ctrl.aSel ...
+ │                               └► d.alu_op, d.op_a_sel ...      第 76–78 行
+ │
+ └─(C) 你的 1.2：把 ctrl 翻成一根根 yes/no 的線，並補上 fence.i
+       ├ d.legal
+       └ is_kind(k) ─► d.load, d.store, d.branch, d.jal,          第 97–103 行
+                       d.jalr, d.ecall, d.ebreak
+  */
 }

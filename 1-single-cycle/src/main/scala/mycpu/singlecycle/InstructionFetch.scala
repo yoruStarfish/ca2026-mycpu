@@ -27,10 +27,11 @@ class InstructionFetch(resetPc: Long) extends Module {
   val io = IO(new Bundle {
     val imem        = new riscv.MemPort
     val active      = Input(Bool())
-    val commit      = Input(Bool())
+    val commit      = Input(Bool()) // 這條指令在這個 cycle 完成，而且沒有讓核心 halt
+    // Valid(UInt(32.W))，由 Execute 送來（CPU.scala 第 63 行）。.valid 代表這條指令要把控制權轉走（branch 成立、jal、jalr），.bits 是目標位址
     val redirect    = Input(Valid(UInt(32.W)))
     val pc          = Output(UInt(32.W))
-    val pc_plus4    = Output(UInt(32.W))
+    val pc_plus4    = Output(UInt(32.W)) // pc + 4，已經接好
     val next_pc     = Output(UInt(32.W))
     val inst        = Output(UInt(32.W))
     val inst_valid  = Output(Bool())
@@ -55,5 +56,11 @@ class InstructionFetch(resetPc: Long) extends Module {
   // order, whether or not it completes in this cycle. The PC register moves there only when the
   // current instruction is done with: an instruction that waits for a device, or that halts the
   // core, must find the PC unchanged in the next cycle (bootcamp 5.4; handout §T1.1).
-  ?
+
+  // Mux(cond, a, b)
+  io.next_pc := Mux(io.redirect.valid, io.redirect.bits, io.pc_plus4)
+
+  when (io.commit){
+    pc := io.next_pc // 下個clock edge存入這個值
+  }
 }
