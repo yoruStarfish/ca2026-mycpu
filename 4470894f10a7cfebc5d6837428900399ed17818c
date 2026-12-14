@@ -1,0 +1,41 @@
+{
+ "schema": 2,
+ "student": "P76141500",
+ "email": "t@example.com",
+ "head": "4470894f10a7cfebc5d6837428900399ed17818c",
+ "base": "cac8a96ce4a35c8754f85b6d3858fe428bfb78c3",
+ "upstream": "cac8a96ce4a35c8754f85b6d3858fe428bfb78c3",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala"
+ ],
+ "change_sha256": "8c48cda9b663b871309a8d7c6dc081ca84fa4b6463f6a6c5f28005e389f20c11",
+ "questions": [
+  {
+   "file": "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+   "line": 104,
+   "exercise": "2.6",
+   "quote": "  done: the instruction is over (it decides when to write the answer back to the registers and when to perform the next instruction)",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "done decides when to write the answer back to the registers, and divider.io.resp.valid means the divisor has anfor cpu, so its value matter in setup cycle and finish"
+  },
+  {
+   "file": "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+   "line": 92,
+   "exercise": "1.5",
+   "quote": "  io.misaligned := (io.load || io.store) &&  (offset & (bytes - 1.U)(1, 0)) =/= 0.U",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "lw x1, 1(x0), offset = 1\nSuppose io.misaligned is always 0, use the above example, it may access the wrong address, such as 0x1001 0x1002 0x0x1004, but 0x1004 is the start point of the next word, so we may load the wrong data to x1"
+  }
+ ],
+ "answered_at": "2026-12-14T18:01:24+0800"
+}
