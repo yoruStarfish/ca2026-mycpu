@@ -27,11 +27,11 @@ class InstructionFetch(resetPc: Long) extends Module {
   val io = IO(new Bundle {
     val imem        = new riscv.MemPort
     val active      = Input(Bool())
-    val commit      = Input(Bool()) // 這條指令在這個 cycle 完成，而且沒有讓核心 halt
-    // Valid(UInt(32.W))，由 Execute 送來（CPU.scala 第 63 行）。.valid 代表這條指令要把控制權轉走（branch 成立、jal、jalr），.bits 是目標位址
+    val commit      = Input(Bool()) // this instruction completes in this cycle without halting the core
+    // From Execute: valid means a taken branch, JAL, or JALR transfers control; bits is the target address.
     val redirect    = Input(Valid(UInt(32.W)))
     val pc          = Output(UInt(32.W))
-    val pc_plus4    = Output(UInt(32.W)) // pc + 4，已經接好
+    val pc_plus4    = Output(UInt(32.W)) // pc + 4, already connected
     val next_pc     = Output(UInt(32.W))
     val inst        = Output(UInt(32.W))
     val inst_valid  = Output(Bool())
@@ -61,6 +61,6 @@ class InstructionFetch(resetPc: Long) extends Module {
   io.next_pc := Mux(io.redirect.valid, io.redirect.bits, io.pc_plus4)
 
   when (io.commit){
-    pc := io.next_pc // 下個clock edge存入這個值
+    pc := io.next_pc // store this value at the next clock edge
   }
 }

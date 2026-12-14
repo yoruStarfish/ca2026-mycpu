@@ -54,8 +54,8 @@ class InstructionDecode extends Module {
   val ctrl = decoder.io.ctrl
 
   /*
-  ctrl.legal：這個 word 是否符合 RV32I 表裡的某一列。
-  ctrl.kind：Alu, Load, Store, Branch, Jal, Jalr, Fence, Ecall, Ebreak 其中之一
+  ctrl.legal: whether this word matches a row of the RV32I table.
+  ctrl.kind: one of Alu, Load, Store, Branch, Jal, Jalr, Fence, Ecall, or Ebreak.
   */
 
   val imm_gen = Module(new riscv.ImmGen)
@@ -88,24 +88,24 @@ class InstructionDecode extends Module {
   // word that it does not cover (bootcamp 5.3; handout §T1.6).
 
   /*
-  fence 資料的 load/store 順序，主要給多核心使用 RV32I 本體
-  fence.i 指令和資料之間的一致性 Zifencei 擴充
+  fence orders loads and stores, mainly for multicore use in base RV32I.
+  fence.i provides instruction/data coherence through the Zifencei extension.
   */
 
   val is_fence_i = (io.inst(14, 12) === "b001".U && io.inst(6, 0) === "b0001111".U)
 
   /*
-  d.legal      → CPU 用它決定要不要 halt (cause = Illegal)       [Exercise 1.9 會用到]
-  is_kind(k)   → 產生 d.load / d.store / d.branch / d.jal / d.jalr / d.ecall / d.ebreak
-                ├ d.load, d.store  → MemoryAccess：要不要對記憶體發 request
-                ├ d.branch/jal/jalr→ Execute：要不要 redirect PC
-                └ d.ecall/ebreak   → CPU：halt (cause = Ecall/Ebreak)
+  d.legal      -> CPU decides whether to halt with cause Illegal (used in Exercise 1.9).
+  is_kind(k)   -> produces d.load / d.store / d.branch / d.jal / d.jalr / d.ecall / d.ebreak.
+                  d.load, d.store     -> MemoryAccess decides whether to request memory.
+                  d.branch/jal/jalr  -> Execute decides whether to redirect the PC.
+                  d.ecall/ebreak     -> CPU halts with cause Ecall or Ebreak.
   */
 
-  d.legal := ctrl.legal || is_fence_i // 這串 bit 是不是這顆 CPU 會執行的指令
-  // d.legal = 0 時，CPU 會 halt，原因是 Illegal
+  d.legal := ctrl.legal || is_fence_i // whether this CPU recognizes the instruction word
+  // If d.legal is false, the CPU halts with cause Illegal.
 
-  // kind等於k且 kind可以信
+  // Match kind k only when the decoder recognizes the instruction.
   def is_kind(k: Kind.Type): Bool = {
     ctrl.kind === k && ctrl.legal
   }
@@ -124,17 +124,17 @@ class InstructionDecode extends Module {
   /*
   io.inst (32 bit)
  │
- ├─(A) 直接切 bit ─────────────► d.rs1, d.rs2, d.rd, d.funct3      第 71–74 行
+ ├─(A) Slice bits directly ─────► d.rs1, d.rs2, d.rd, d.funct3
  │
- ├─(B) 交給別的模組翻譯
- │     ├ riscv.ImmGen ─────────► d.imm (立即數)                   第 55–57、75 行
- │     └ riscv.Decoder (查表) ─► ctrl.legal, ctrl.kind,           第 51–53 行
+ ├─(B) Delegate interpretation to other modules
+ │     ├ riscv.ImmGen ─────────► d.imm (immediate)
+ │     └ riscv.Decoder (table) ─► ctrl.legal, ctrl.kind,
  │                               ctrl.aluOp, ctrl.aSel ...
- │                               └► d.alu_op, d.op_a_sel ...      第 76–78 行
+ │                               └► d.alu_op, d.op_a_sel ...
  │
- └─(C) 你的 1.2：把 ctrl 翻成一根根 yes/no 的線，並補上 fence.i
+ └─(C) Exercise 1.2: turn ctrl into individual Boolean signals and add fence.i
        ├ d.legal
-       └ is_kind(k) ─► d.load, d.store, d.branch, d.jal,          第 97–103 行
+       └ is_kind(k) ─► d.load, d.store, d.branch, d.jal,
                        d.jalr, d.ecall, d.ebreak
   */
 }

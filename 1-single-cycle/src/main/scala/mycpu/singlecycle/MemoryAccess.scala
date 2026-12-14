@@ -49,28 +49,28 @@ class MemoryAccess extends Module {
 
   val size   = io.funct3(1, 0)     // 0: a byte, 1: a halfword, 2: a word
 
-  // 要存取幾個byte
+  // Number of bytes to access.
   val bytes  = (1.U << size)(2, 0) // 1, 2 or 4
 
-  // 位址的最低兩位，也就是第一個 byte 落在哪個 lane; 例如位址 0x1002 時是 2
+  // The address's low two bits identify the first byte lane (2 for address 0x1002).
   val offset = io.addr(1, 0)       // the byte lane of the first byte
 
   // The four byte lanes of the data port, lane 0 at bits 7..0: whether a store writes the lane,
   // and the byte it puts there.
 
-  // rs2 的第 j 個 byte，j = 0 是最低的那個 byte
+  // Byte j of rs2; j = 0 is the least significant byte.
   // rs2 0x12345678 -> 12 34 56 78 (4 lanes)
   val rs2_bytes   = VecInit.tabulate(4)(i => io.store_data(8 * i + 7, 8 * i))
   val lane_strobe = Wire(Vec(4, Bool()))
   val lane_data   = Wire(Vec(4, UInt(8.W)))
-  // 記憶體一次處理一個 word（4 個 byte），而且位址只給 4 的倍數。
-  // 這裡已經把 byte 位址的最低兩位清掉了。這個 word 的 4 個 byte 叫做 4 個 lane
+  // Memory handles one 4-byte word at a time, at a word-aligned address.
+  // Clearing the low two address bits selects the word containing the four byte lanes.
   io.dmem.req.bits.addr  := io.addr(31, 2) ## 0.U(2.W)
-  io.dmem.req.bits.wstrb := lane_strobe.asUInt // wstrb（write strobe）：4 個 bit，每個 lane 一個，1 表示「這個 lane 要寫」
-  io.dmem.req.bits.wdata := lane_data.asUInt // 32 bit，每個 lane 放要寫進去的 byte
+  io.dmem.req.bits.wstrb := lane_strobe.asUInt // one write-strobe bit per lane; 1 means write
+  io.dmem.req.bits.wdata := lane_data.asUInt // one byte of write data per lane
   /*
-  lane_strobe(i)：lane i 要不要寫，是一個 Bool
-  lane_data(i)：lane i 要寫的 byte，8 bit (所以有四個lane)
+  lane_strobe(i): whether to write lane i (Bool).
+  lane_data(i): the 8-bit value written to lane i.
   */
 
   // [CA26: Exercise 1.5] Alignment, and the byte lanes of a store
@@ -81,21 +81,20 @@ class MemoryAccess extends Module {
   // is the byte that goes there. A lane that is not written may carry anything. A load writes no
   // lane, which is what makes its request a read (`riscv.MemReq`; bootcamp 2.8; handout §T1.4).
 
-  // 檢查 load/store 的位址有沒有對齊；如果是 store，決定要寫記憶體這個 word 的哪幾個 byte，以及每個 byte 寫什麼值。
+  // Check load/store alignment and determine which bytes a store writes in the word.
 
-  // 這條 load/store 的位址沒有對齊
+  // Alignment depends on access size.
   // Byte accesses allow any address.
   // Halfword accesses require bit 0 = 0.
   // Word accesses require bits 1:0 = 00.
-  // (io.bytes - 1.U)(1, 0)代表mask，例如offset = 00, mask = 11(bytes可能是word)，則可以發現對齊了
-  // 所以有三種mask, 0, 1, 3
+  // The low bits of bytes - 1 form alignment masks 0, 1, or 3.
+  // The access is misaligned when an address bit selected by that mask is set.
   io.misaligned := (io.load || io.store) &&  (offset & (bytes - 1.U)(1, 0)) =/= 0.U
 
-  // 有16個抽屜，每個抽屜有四個lane，每個lane裝8個bit
-  // offset可以幫助判斷位於第幾個lane
-  // 例如0x1007 0x1006->最低兩位是10 0x1005 0x1004
+  // The offset identifies the first lane within a four-byte word.
+  // For example, addresses 0x1004 through 0x1007 select lanes 0 through 3.
 
-  // lane_strobe(0..3) // 4 個 lane 各自要不要寫
+  // lane_strobe(0..3) records which lanes the store writes.
   // Select the bytes to write, then move them to the address offset.
   val baseMask = MuxLookup(size, 0.U(4.W))(
     Seq(
@@ -105,9 +104,8 @@ class MemoryAccess extends Module {
     )
   )
 
-  // 如果是sh 0x1006 baseMask = 0011 因為offset=2 所以shiftedMask = 1100
-  // shiftedMask = 1100，意思是「格 3、格 2 要動，格 1、格 0 不動」
-  // 所以shiftedMask像是透過offset來更改需要改的lane的起點
+  // For sh at 0x1006, shifting baseMask 0011 by offset 2 yields 1100.
+  // Thus lanes 2 and 3 are written, while lanes 0 and 1 are unchanged.
   val shiftedMask = (baseMask << offset)(3, 0)
 
   // Move the low bytes of rs2 to their destination lanes.
@@ -115,8 +113,8 @@ class MemoryAccess extends Module {
     lane_strobe(i) := io.store && shiftedMask(i)
     val sourceIndex = (i.U(2.W) - offset)(1, 0)
     // lane = offset + j   →   j = lane − offset   →   sourceIndex = i − offset
-    // 這個 lane 應取 rs2 的第幾個 byte
-    lane_data(i) := rs2_bytes(sourceIndex) // lane_data(0..3) 4 個 lane 各自寫什麼byte
+    // Select the byte of rs2 that belongs in this lane.
+    lane_data(i) := rs2_bytes(sourceIndex) // one write-data byte for each lane
   }
 
   val extend = Module(new riscv.LoadExtend)
@@ -138,13 +136,13 @@ class MemoryAccess extends Module {
   // any sign extension (`TrapRetire` in common/Sim.scala; bootcamp 5.4; handout §T1.4, §T1.5).
 
   /*
-  決定要不要對記憶體送出 request、這條指令什麼時候算「等完了」，以及記錄這次存取搬了什麼資料
+  Decide whether to request memory, when the access finishes, and which data it moved.
   */
-  // io.access         :=  CPU 啟用、指令是 load/store，而且地址對齊
+  // io.access: the core is enabled and this is an aligned load or store.
   io.access := io.enable && (io.load || io.store) && !io.misaligned
-  // io.dmem.req.valid := 有合法存取時，發出記憶體請求
+  // Send a memory request for a valid access.
   io.dmem.req.valid := io.access
-  // io.done           := 這條指令在 port 上已經沒東西要等了
+  // The instruction is done when there is no access or the port has responded.
   io.done := !io.access || io.dmem.resp.valid
   val accessMask = MuxLookup(size, 0.U(32.W))(
     Seq(
@@ -153,6 +151,6 @@ class MemoryAccess extends Module {
       2.U -> "hffffffff".U(32.W)
     )
   )
-  // io.access_data    := 這次存取搬了哪些 byte，放在 bit 0 開始，上面補 0；store 是寫出去的 byte，load 是讀到的 byte（還沒做 sign extension）
+  // Record accessed bytes from bit 0 upward, zero-filled above: store data or load data before sign extension.
   io.access_data := Mux(io.store, io.store_data, read_bytes) & accessMask
 }

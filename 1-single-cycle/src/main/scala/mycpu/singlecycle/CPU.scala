@@ -138,8 +138,8 @@ object CPU {
       target_misaligned: Bool,
       memory: MemoryAccess
   ): HaltCause.Type = {
-    val stage_cause = Wire(Vec(4, HaltCause())) // 每格對應一個stage
-    // stage_cause(0): fetch 這個 stage 發現的原因，沒問題就填 HaltCause.Running
+    val stage_cause = Wire(Vec(4, HaltCause())) // one entry per stage
+    // stage_cause(0): the fetch-stage cause, or HaltCause.Running if none
     // stage_cause(1): decode
     // stage_cause(2): execute
     // stage_cause(3): memory
@@ -157,7 +157,7 @@ object CPU {
       d.ecall  -> HaltCause.Ecall,
       d.ebreak -> HaltCause.Ebreak
     ))
-    stage_cause(2) := Mux(target_misaligned, HaltCause.Misaligned, HaltCause.Running) // 跳轉目標沒有對齊
+    stage_cause(2) := Mux(target_misaligned, HaltCause.Misaligned, HaltCause.Running) // misaligned transfer target
     stage_cause(3) := MuxCase(
       HaltCause.Running, Seq(
       memory.io.misaligned -> HaltCause.Misaligned,
@@ -199,11 +199,11 @@ object CPU {
     // them already (handout §T1.7).
     when (!halts){
       r.nextPc := fetch.io.next_pc
-      r.mem.valid := memory.io.access // 是否有存取記憶體
+      r.mem.valid := memory.io.access // whether memory was accessed
       r.mem.bits.addr := alu_result
-      r.mem.bits.write := d.store // 是寫還是讀
-      r.mem.bits.bytes := memory.io.access_bytes // 存取幾個byte
-      r.mem.bits.data := memory.io.access_data // 搬了那些byte
+      r.mem.bits.write := d.store // whether the access is a write
+      r.mem.bits.bytes := memory.io.access_bytes // number of accessed bytes
+      r.mem.bits.data := memory.io.access_data // bytes moved by the access
       r.rd := write_back.io.retire_rd
       r.rdValue := write_back.io.retire_value
     }

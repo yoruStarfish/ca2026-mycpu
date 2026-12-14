@@ -58,7 +58,7 @@ class Execute(mutant: Option[String] = None) extends Module {
   branch_unit.io.funct3 := branch_funct3
   branch_unit.io.a      := io.rs1_data
   branch_unit.io.b      := io.rs2_data
-  // 依 ISA，這條指令要不要離開「pc + 4」這條路 // 注意: Bool
+  // Whether the ISA sends this instruction somewhere other than pc + 4 (a Bool).
   val transfers = Wire(Bool()) // the ISA says control goes to the target, if the target allows it
 
   // [CA26: Exercise 1.4] Control transfers: the redirect, and a target that is no instruction address
@@ -68,20 +68,19 @@ class Execute(mutant: Option[String] = None) extends Module {
   // exception and in which case ("Control Transfer Instructions"): `target_misaligned` is that
   // exception. An instruction that raises it passes control nowhere (bootcamp 5.4; handout §T1.3).
 
-  // beq、jal：目標 = pc + imm, jalr：目標 = rs1 + imm
+  // Branches and JAL target pc + imm; JALR targets rs1 + imm.
 
-  // target是跳過去的位址 如果是jalr，就要計算是跳到哪個address，否則target是alu計算的結果
-  // jalr最後一個bit要清成0，這是 RISC-V 規格刻意規定的行為
+  // The target is the destination address; JALR clears its low bit as required by RISC-V.
   val target = Mux(d.jalr, io.alu_result(31, 1) ## 0.U(1.W), io.alu_result)
 
-  // transfers = 是跳躍指令，或是條件成立的分支指令
+  // A jump always transfers control; a branch does so only when its condition holds.
   transfers := d.jal || d.jalr || (d.branch && branch_unit.io.taken)
 
-  // 為什麼要看最低兩個bit: 每條指令 4 個 byte，指令位址必須是 4 的倍數：0x0、0x4、0x8、0xC……用二進位寫，4 的倍數最低兩個 bit 一定是 00。所以「最低兩個 bit 不是 00」就等於「不是合法的指令位址」。
-  // target_misaligned = transfers 且 target 不是 4 的倍數
+  // Instructions are 4 bytes, so an instruction address must have low bits 00.
+  // A transfer to any other address has a misaligned target.
   io.target_misaligned := transfers && target(1, 0) =/= "b00".U
 
-  // redirect.valid = transfers 且沒有 target_misaligned
+  // Redirect only when control transfers and the target is aligned.
   io.redirect.valid := transfers && !io.target_misaligned
   io.redirect.bits := target
 }
