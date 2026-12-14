@@ -38,8 +38,33 @@ class Multiplier extends RawModule {
   // of this class; `result` is the half the instruction returns (Unprivileged spec, "M"
   // extension, multiplication operations; bootcamp 2.4 and 2.7 for widths and signed
   // arithmetic; handout §T2.2).
-  val product = ?
+
+  // The four M-extension multiply instructions share a 32 x 32 -> 64-bit product.
+  // They differ in operand signedness and which half of the product they return.
+  // mul mulh mulhsu(signed, unsigned) mulhu
+
+  // Extend each operand by one bit so one signed multiplier also handles unsigned operands.
+  /*
+  Treatment of a          33rd bit       Example: a = 0xFFFFFFFF
+  Signed                  copy bit 31    1_FFFFFFFF represents -1 as a signed 33-bit number.
+  Unsigned                zero           0_FFFFFFFF represents 4294967295 as a signed 33-bit number.
+
+  Extend a with io.a(31) for Mulh and Mulhsu; otherwise extend it with zero.
+  Extend b with io.b(31) only for Mulh; otherwise extend it with zero.
+  Convert both 33-bit values to SInt, multiply them, and take the low 64 bits.
+  */
+  val a_signed = io.op === MulOp.Mulh || io.op === MulOp.Mulhsu  // whether a is signed
+  val b_signed = io.op === MulOp.Mulh          // whether b is signed
+
+  val a33 = Mux(a_signed, io.a(31) ## io.a, 0.U(1.W) ## io.a)
+  val b33 = Mux(b_signed, io.b(31) ## io.b, 0.U(1.W) ## io.b)
+  val product = (a33.asSInt * b33.asSInt)(63,0)       // multiply and take the low 64 bits
   // [CA26: Exercise 2.2] One signed multiplier for four instructions
   // Contract: the half of `product` that `op` returns.
-  io.result := ?
+
+  /*
+  MulOp.Mul returns the low 32 bits of product: product(31, 0).
+  The other three operations return the high 32 bits: product(63, 32).
+  */
+  io.result := Mux(io.op === MulOp.Mul, product(31, 0), product(63, 32))
 }

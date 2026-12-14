@@ -99,7 +99,15 @@ class Execute(divLatency: Int = Divider.DIV_LATENCY, mutant: Option[String] = No
   divider.io.kill              := io.kill
 
   divider.io.req.valid := io.valid && io.m.div
-  io.done := !io.m.div || divider.io.req.ready
+
+  /*
+  done: the instruction is over (it decides when to write the answer back to the registers and when to perform the next instruction)
+  cycle 0 -> divider accept the request（Idle、fire, ready = 1, but there is no answer -> done = 1 is not correct
+  cycle 1（Setup, Speical case）ready = 0, busy = 1, resp.valid = 1 -> use resp.valid to determine done
+  In divider.scala: io.resp.valid := ((state === DivState.Setup && is_special) || state === DivState.Finish) && !io.kill // answer in Setup for special cases, otherwise in Finish
+  */
+
+  io.done := !io.m.div || divider.io.resp.valid // the divider has an answer for the CPU in this cycle
   if (mutant.contains(Execute.NoDivStall)) io.done := true.B
 
   // [CA26: Exercise 2.1] The rows of the decode table, and the result of the execute stage
@@ -107,7 +115,15 @@ class Execute(divLatency: Int = Divider.DIV_LATENCY, mutant: Option[String] = No
   // ALU, the multiplier or the divider as the source (`m.rd_source`, see `ControlSignals` for
   // when the field means something). For the other instructions `result` is not used, and
   // `alu_result` above is not affected by this choice (bootcamp 5.3; handout §T2.5).
-  io.result := ?
+
+  // Select the EX-stage result for rd according to io.m.rd_source.
+  io.result := MuxLookup(io.m.rd_source, io.alu_result)(
+    Seq(
+      ResultSource.Mul -> multiplier.io.result,
+      ResultSource.Div -> divider.io.resp.bits
+    )
+
+  )
 }
 
 object Execute {
