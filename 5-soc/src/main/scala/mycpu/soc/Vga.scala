@@ -175,26 +175,26 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // out of the last pixel of the last visible line (VESA 640x480@60 timing; bootcamp 2.4 for
   // counters and widths; handout §T5.6).
   /*
-  螢幕一次只收一個像素
-  VGA 不能一次把整張圖丟給螢幕，只能一個像素一個像素，照固定順序送：
-  第 0 行：由左到右，送完一整行
-  第 1 行：由左到右
-  ……
-  最後一行送完 → 回到第 0 行，開始下一張畫面
-  每送一個像素，就是一次 tick（每 2 個 CPU cycle 一次）。
+  The screen takes one pixel at a time
+  The VGA cannot hand the whole picture to the screen at once; it can only send it pixel by pixel, in a fixed order:
+  Line 0: left to right, a whole line
+  Line 1: left to right
+  ...
+  After the last line -> back to line 0, start the next frame
+  Each pixel sent is one tick (once every 2 CPU cycles).
   */
 
   /*
-  假設畫面是 640 x 480，VGA規格中
-  一行要花 800 個像素的時間：前 640 個看得到(這一格送出的像素，真的會顯示在螢幕上，h:0-639, v=0-479)，後 160 個看不到
-  一張畫面要花 525 行的時間：前 480 行看得到，後 45 行看不到
+  Say the picture is 640 x 480; in the VGA standard
+  a line takes the time of 800 pixels: the first 640 are visible (the pixel sent in such a slot really appears on the screen, h:0-639, v=0-479), the last 160 are not
+  a frame takes the time of 525 lines: the first 480 lines are visible, the last 45 are not
 
-  後面看不到是為了讓螢幕準備換到下一行用
+  The invisible part at the end gives the screen time to get ready for the next line
   h = 0-799, v=0-524
   */
-  // (1) 掃描位置：每個 tick 前進一個像素
-  //     h 到這一行最後一個 → h 歸零，v 換下一行（v 到最後一行 → v 也歸零）
-  //     否則 → h 加 1
+  // (1) Scan position: advance one pixel each tick
+  //     h at the last slot of the line -> h back to 0, v to the next line (v at the last line -> v back to 0 too)
+  //     otherwise -> h plus 1
   when ( tick ) {
     when ( h === (HTotal - 1).U ) { // 799
       h := 0.U
@@ -205,48 +205,48 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
     }
   }
 
-  // (2) 這一格在不在看得到的區域
-  //     h_active：h 在看得到的 640 欄裡（0～639）
-  //     v_active：v 在看得到的 480 行裡（0～479）
+  // (2) Whether this slot is in the visible area
+  //     h_active: h is within the 640 visible columns (0 to 639)
+  //     v_active: v is within the 480 visible lines (0 to 479)
   h_active := h <= (HVisible-1).U
   v_active := v <= (VVisible-1).U
 
   /*
-  一行的 800 格，看得到的 640 格之後，剩下的 160 格分成三段，依照時間順序：
-  - front porch（16 格，640～655）
-    - 看得到的像素剛送完、同步訊號還沒開始的那一小段
-  - sync（96 格，656～751）
-    - 送同步訊號：hsync = 0
-  - back porch（48 格，752～799）
-    - 同步訊號結束、下一行看得到的像素還沒開始的那一小段
-  - 「back」= 在 sync 後面
-    - 為什麼要有這兩段黑色
+  Of the 800 slots of a line, the 160 left after the 640 visible ones are split into three parts, in time order:
+  - front porch (16 slots, 640 to 655)
+    - the short stretch after the visible pixels end and before the sync signal starts
+  - sync (96 slots, 656 to 751)
+    - sends the sync signal: hsync = 0
+  - back porch (48 slots, 752 to 799)
+    - the short stretch after the sync signal ends and before the visible pixels of the next line start
+  - "back" = after sync
+    - Why these two black parts exist
 
-  螢幕收到同步訊號前後，需要一點時間穩定下來，才能正確地開始下一行。
-  這兩段就是留給螢幕的緩衝時間，長度是 VGA 規格定好的。
-  上下方向一樣：480 行之後，依序是 front porch 10 行、sync 2 行、back porch 33 行。
+  Around the sync signal, the screen needs a little time to settle before it can start the next line correctly.
+  These two parts are that buffer time for the screen; their lengths are fixed by the VGA standard.
+  The vertical direction is the same: after the 480 lines come a front porch of 10 lines, a sync of 2 lines and a back porch of 33 lines.
   */
-  // (3) 同步訊號（負邏輯：平常 1，sync 期間 0） <--- 注意 同步的那幾格是0
-  //     hsync：h 在 656～751（看得到 + front porch 之後，長度 HSync）時是 0
-  //     vsync：v 在 490～491（看得到 + front porch 之後，長度 VSync）時是 0
-  hsync := !( h >= (HVisible.U + HFront.U) && h < (HVisible.U + HFront.U + HSync.U)) // 告訴螢幕「這一行結束了，準備換下一行」
-  vsync := !( v >= (VVisible.U + VFront.U) && v < (VVisible.U + VFront.U + VSync.U)) // 告訴螢幕「這張畫面結束了，準備回到最上面」
+  // (3) Sync signals (active low: normally 1, 0 during sync) <--- note: the sync slots are 0
+  //     hsync: 0 when h is in 656 to 751 (after visible + front porch, length HSync)
+  //     vsync: 0 when v is in 490 to 491 (after visible + front porch, length VSync)
+  hsync := !( h >= (HVisible.U + HFront.U) && h < (HVisible.U + HFront.U + HSync.U)) // tells the screen "this line is over, get ready for the next line"
+  vsync := !( v >= (VVisible.U + VFront.U) && v < (VVisible.U + VFront.U + VSync.U)) // tells the screen "this frame is over, get ready to go back to the top"
 
 
   /*
-  vblank：畫面下方看不到的那 45 行（第 480～524 行）。
-  vblank_start：掃描剛離開最後一個看得到的行（第 479 行），進入 vblank 的那一個 cycle 是 1，其他時候都是 0
+  vblank: the 45 invisible lines below the picture (lines 480 to 524).
+  vblank_start: 1 in the one cycle in which the scan leaves the last visible line (line 479) and enters vblank, 0 at all other times
   */
 
   /*
-  「離開第 479 行」是哪一步
-  - 一行包含 800 格，看不到的 160 格也算在這一行裡。
-  - 所以第 479 行的最後一格是 h = 799，不是 639。
-  - 「離開第 479 行」= 從 (h, v) = (799, 479) 走到 (0, 480) 的那一步。
-  - 這一步發生在 (799, 479) 而且 tick = 1 的那個 cycle。
+  Which step is "leaving line 479"
+  - A line has 800 slots; the 160 invisible ones count as part of the line too.
+  - So the last slot of line 479 is h = 799, not 639.
+  - "Leaving line 479" = the step from (h, v) = (799, 479) to (0, 480).
+  - This step happens in the cycle in which (h, v) = (799, 479) and tick = 1.
   */
-  // (4) vblank_start：掃描剛離開最後一個看得到的行，進入 vblank 的那一個 cycle
-  //     = 在第 479 行的最後一格（h = 799），而且這個 cycle 有 tick（真的往下一步走）
+  // (4) vblank_start: the one cycle in which the scan leaves the last visible line and enters vblank
+  //     = at the last slot of line 479 (h = 799), and this cycle has a tick (really takes the step)
   vblank_start := tick && h === (HTotal-1).U && v === (VVisible-1).U
 
 
@@ -268,22 +268,22 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // the last column included (bootcamp 2.4 for registers with an enable; handout §T5.7).
 
   /*
-  1. framebuffer 比螢幕小
-    螢幕是 640 × 480，但 framebuffer 只有 160 × 120 個像素（L31-34）。
-    framebuffer 的一個像素，在螢幕上畫成 4 × 4 的一塊，所以剛好放大成 640 × 480。
-    為什麼這樣做：完整 640 × 480 的圖太大，記憶體放不下。
+  1. The framebuffer is smaller than the screen
+    The screen is 640 x 480, but the framebuffer has only 160 x 120 pixels (L31-34).
+    One framebuffer pixel is drawn as a 4 x 4 block on the screen, so it scales up to exactly 640 x 480.
+    Why: a full 640 x 480 picture is too large to fit in the memory.
 
-  2. framebuffer 怎麼存
-    每個像素 4 bit：不是直接存顏色，而是一個 0～15 的編號，再去調色盤（palette）查出真正的顏色。
-    一個 word（32 bit）裝 8 個像素，最左邊的像素放在最低的 4 bit。
-    一行 160 個像素 = 20 個 word。
-    規則在 L92-97：像素 (x, y) 在第 20 * y + x / 8 個 word，在那個 word 的第 x % 8 格（每格 4 bit）。
+  2. How the framebuffer is stored
+    4 bits per pixel: not the color itself but an index from 0 to 15, looked up in the palette to get the real color.
+    A word (32 bits) holds 8 pixels; the leftmost pixel is in the lowest 4 bits.
+    A line of 160 pixels = 20 words.
+    The rule is at L92-97: pixel (x, y) is in word 20 * y + x / 8, in slot x % 8 of that word (4 bits per slot).
 
-  3. 讀記憶體要多一級 pipeline
-    讀出來的 word 先存進 register pixel_word，下一個像素時間才拿去用。
-    所以畫面顏色會比 (h, v) 晚一個像素時間才出來。
-    送給螢幕的其他訊號（hsync、vsync、active、x、y）也要一起晚一個像素時間，大家才描述同一個像素。
-    對照 pipeline：一條指令的所有資訊（pc、rd、控制訊號），都要跟著它一起經過 pipeline register 往下走。如果某個訊號少走一級，就會跟到別條指令。
+  3. Reading the memory takes one more pipeline stage
+    The word read is first stored in the register pixel_word and used only in the next pixel time.
+    So the picture's color comes out one pixel time later than (h, v).
+    The other signals sent to the screen (hsync, vsync, active, x, y) must be delayed by one pixel time too, so that they all describe the same pixel.
+    Compare with the pipeline: all the information of an instruction (pc, rd, control signals) must travel down through the pipeline registers with it. If one signal skips a stage, it ends up with another instruction.
   */
 
   /*
@@ -291,7 +291,7 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
         fx=0  fx=1  fx=2
   fy=0 │ A  │ B  │ C  │
   fy=1 │ D  │ E  │ F  │
-   - 一行有160個像素，每8個像素裝進一個word(32-bit)，所以一個像素有4-bit
+   - A line has 160 pixels, and every 8 pixels fit in one word (32-bit), so a pixel has 4 bits
 
   screen:
         h=0 1 2 3   4 5 6 7   8 9 10 11
@@ -306,54 +306,54 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   v=7   │ D D D D │ E E E E │ F F F F │
   */
 
-  // (1) 螢幕位置 (h, v) 對應 framebuffer 的哪個像素
-  //     framebuffer 一個像素 = 螢幕 4 x 4 一塊
-  val fx   = h >> 2   // framebuffer 的 x = h / 4
-  val fy   = v >> 2   // framebuffer 的 y = v / 4
-  val fb_word = WordsPerLine.U * fy + (fx >> 3)    // 第幾個 word = 20 * fy + fx / 8
-  val lane = fx(2, 0)   // word 裡的第幾格 = fx % 8 = 取最低3 bit
+  // (1) Which framebuffer pixel the screen position (h, v) maps to
+  //     one framebuffer pixel = a 4 x 4 block of the screen
+  val fx   = h >> 2   // framebuffer x = h / 4
+  val fy   = v >> 2   // framebuffer y = v / 4
+  val fb_word = WordsPerLine.U * fy + (fx >> 3)    // word index = 20 * fy + fx / 8
+  val lane = fx(2, 0)   // slot within the word = fx % 8 = the lowest 3 bits
 
-  // (2) 每送一個像素（tick），讀 front buffer 裡這個位置的 word，存起來給下一個像素時間用
-  // 也就是說真的去framebuffer裡面拿那個像素，目的是拿出來畫
-  //     pixel_word：讀出的 word
-  //     pixel_lane：這個像素在 word 裡的第幾格
+  // (2) For each pixel sent (tick), read the word at this position of the front buffer, and store it for the next pixel time
+  // In other words, really fetch that pixel from the framebuffer, in order to draw it
+  //     pixel_word: the word read
+  //     pixel_lane: the slot of this pixel within the word
   when ( tick ) {
     /*
-    buffer_addr(第幾個 buffer, word 編號)（L152-153）：算出 framebuffer 裡的位址
-    - 第一個參數：要哪個 buffer（Bool，true = buffer 1）
-    - 第二個參數：第幾個 word
+    buffer_addr(which buffer, word index) (L152-153): computes the address in the framebuffer
+    - First argument: which buffer (Bool, true = buffer 1)
+    - Second argument: the word index
 
-    front = 1-bit register, 現在 VGA 在顯示哪一張
-    - front = 0：VGA 顯示 buffer 0，CPU 畫在 buffer 1
-      - CPU 正在用 sw 寫 buffer 1
-      - VGA 正在讀 buffer 0 送去螢幕
-    - front = 1：VGA 顯示 buffer 1，CPU 畫在 buffer 0
+    front = a 1-bit register, which buffer the VGA is showing now
+    - front = 0: the VGA shows buffer 0, the CPU draws in buffer 1
+      - the CPU is writing buffer 1 with sw
+      - the VGA is reading buffer 0 and sending it to the screen
+    - front = 1: the VGA shows buffer 1, the CPU draws in buffer 0
 
-    CPU ──sw──▶ framebuffer ──VGA 一直讀──▶ 顏色 + hsync/vsync ──▶ 螢幕
-  （決定內容）    （存圖）          （把圖變成訊號）
+    CPU --sw--> framebuffer --VGA keeps reading--> color + hsync/vsync --> screen
+  (decides content)  (stores the picture)       (turns the picture into signals)
     */
-    // 每送一個像素（tick = 1），就去 framebuffer 讀這個位置的 word，存進 register pixel_word
+    // For each pixel sent (tick = 1), read the word at this position of the framebuffer and store it in the register pixel_word
     pixel_word := framebuffer.read( buffer_addr( front, fb_word ) )
-    // 同時把「這個像素在 word 裡的第幾格」存進 pixel_lane，下一個像素時間第 3 步才知道要取哪 4 bit。
+    // At the same time store "the slot of this pixel within the word" in pixel_lane, so that step 3 knows which 4 bits to take in the next pixel time.
     pixel_lane := lane
   }
 
   /*
   bit:  31..28 27..24 23..20 19..16 15..12 11..8  7..4   3..0
   lane:   7      6      5      4      3      2     1      0
-  - 第 lane 格在 bit 4*lane + 3 到 4*lane
-  - 例子：lane = 1 → bit 7～4
+  - slot lane is at bits 4*lane + 3 down to 4*lane
+  - Example: lane = 1 -> bits 7 to 4
   */
-  // (3) 從存起來的 word 取出那個像素的 4 bit（調色盤編號）
-  //     先右移 4 * pixel_lane 個 bit，要的那格就到了最低 4 bit，再取 bit 3～0
+  // (3) Take the 4 bits of that pixel (the palette index) from the stored word
+  //     First shift right by 4 * pixel_lane bits, so the wanted slot reaches the lowest 4 bits, then take bits 3 to 0
   pixel_index := ( pixel_word >> (pixel_lane << 2) )( 3, 0 )
 
   // RegEnable(input, init_val, when to update the register to the input)
   /*
-  顏色要多經過一級 register（pixel_word），所以比 (h, v) 晚一個像素時間才出來。
-  送給螢幕的其他訊號如果沒有一起晚，就會和顏色差一格：active 說的是下一格，顏色卻是上一格的。
+  The color goes through one more register (pixel_word), so it comes out one pixel time later than (h, v).
+  If the other signals sent to the screen were not delayed with it, they would be one slot off from the color: active would describe the next slot while the color belongs to the previous one.
   */
-  // (4) 其他輸出也經過一個 tick register，和 pixel_index 一樣晚一個像素時間(送一個像速要花兩個cycle)，描述同一格
+  // (4) The other outputs also go through a tick register, one pixel time late like pixel_index (sending one pixel takes two cycles), so they describe the same slot
   io.video.hsync  := RegEnable( hsync, true.B, tick )
   io.video.vsync  := RegEnable( vsync, true.B, tick )
   io.video.active := RegEnable( h_active && v_active, false.B, tick )
@@ -411,44 +411,44 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // that same cycle is not lost: it is still pending afterwards (handout §T5.8).
 
   /*
-  1. CPU 在後面那張 buffer 畫完新圖後，要告訴 VGA「換」。
-  2. VGA 不能馬上換(另外一張顯示)，要等到 vblank_start（5.6 寫的）才換，這樣下一張畫面從第一行開始就整張是新圖。
-  3. 從「CPU 要求換」到「真的換」中間可能隔很久，所以要有一個 register 記住「有人要求換，還沒換」，就是 swap_pending
+  1. When the CPU has drawn a new picture in the back buffer, it tells the VGA to "swap".
+  2. The VGA cannot swap (show the other buffer) at once; it waits until vblank_start (written in 5.6), so that the next frame is the new picture in full from its first line.
+  3. A long time may pass between "the CPU asks for a swap" and "the swap really happens", so a register must remember "a swap was asked for and has not happened yet": swap_pending
   */
 
   /*
-  CTRL 裡面每個 bit 的意思
-  - bit 0：enable
-    0 = 螢幕全黑，1 = 顯示圖
-  - bit 1：swap
-    寫 1 = 要求換圖，寫 0 = 不改變
+  The meaning of each bit of CTRL
+  - bit 0: enable
+    0 = the screen is all black, 1 = show the picture
+  - bit 1: swap
+    write 1 = ask for a swap, write 0 = no change
   */
 
   /*
-  CPU 寫 CTRL 的 swap bit = 1
+  The CPU writes 1 to the swap bit of CTRL
           │
           ▼
-  swap_pending = 1（記住：要換，but還沒換）
+  swap_pending = 1 (remember: a swap is due, but has not happened yet)
           │
-    ……等……（VGA 還在顯示舊的那張）
+    ... waiting ... (the VGA is still showing the old buffer)
           │
-  vblank_start = 1，而且 swap_pending = 1
+  vblank_start = 1, and swap_pending = 1
           │
           ▼
-  front 反過來（換另一張顯示）
-  swap_count 加 1（記錄換了幾次）
-  swap_pending = 0（換完了，忘掉這個要求）
+  front flips (show the other buffer)
+  swap_count plus 1 (counts the swaps)
+  swap_pending = 0 (swapped, forget the request)
   */
-  // (1) CPU 要求換：這個 cycle 寫 CTRL (ctrl_write)，而且寫的 swap bit 是 1
+  // (1) The CPU asks for a swap: a write to CTRL this cycle (ctrl_write), with the swap bit 1
   val swap_req = ctrl_write && (req.bits.wdata(CtrlSwap) === 1.U(1.W))
 
-  // (2) vblank_start 時，如果有人要求換，就真的換
+  // (2) At vblank_start, if a swap was asked for, really swap
   when ( vblank_start && swap_pending ) {
-    front      := ~front   // 換成另一張
-    swap_count := swap_count + 1.U   // 換的次數加 1
+    front      := ~front   // show the other buffer
+    swap_count := swap_count + 1.U   // one more swap
   }
 
-  // (3) swap_pending 的更新（順序很重要：清掉寫在前面，設成 1 寫在後面）
-  when ( vblank_start ) { swap_pending := false.B }   // 這個 cycle 換過了，清掉
-  when ( swap_req )     { swap_pending := true.B }    // 新的要求，寫在後面，同一個 cycle 時這行贏
+  // (3) Updating swap_pending (the order matters: the clear is written first, the set to 1 after it)
+  when ( vblank_start ) { swap_pending := false.B }   // swapped this cycle, clear it
+  when ( swap_req )     { swap_pending := true.B }    // a new request, written after, so this line wins in the same cycle
 }

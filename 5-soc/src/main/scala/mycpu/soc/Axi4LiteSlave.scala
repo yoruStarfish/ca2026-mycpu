@@ -65,32 +65,32 @@ class Axi4LiteReadChannel(syncData: Boolean) extends Module {
     // word per cycle to a master that keeps `RREADY` high (`Axi4LiteRamSpec` counts the cycles;
     // handout §T5.4; bootcamp 2.4).
 
-    // (1) kept：在 io.data 有效的那個 cycle，把它存起來，之後的 cycle 用
+    // (1) kept: save io.data in the cycle in which it is valid, for the later cycles
 
     /*
-    io.data：記憶體讀出的資料，只在 fresh = 1 的 cycle 有效
-    fresh：這個 cycle 的 io.data 有效（上一個 cycle 剛收下 AR） val fresh = RegNext(io.ar.fire, false.B)
-    kept：register，要你用來存資料
-    io.r.bits.data：要你給值，R 通道送出的資料
+    io.data: the data read from the memory, valid only in a cycle with fresh = 1
+    fresh: io.data is valid this cycle (AR was just taken in the previous cycle) val fresh = RegNext(io.ar.fire, false.B)
+    kept: a register, for you to store the data in
+    io.r.bits.data: you give it a value, the data that the R channel sends
     */
 
     /*
-    IF 讀出的指令，下一個 cycle IF 就去抓下一條了。
-    所以要存進 IF/ID pipeline register，ID 才能繼續用。
-    kept 也是同樣的道理。
+    For the instruction read by IF, IF already fetches the next one in the next cycle.
+    So it must be stored in the IF/ID pipeline register for ID to keep using it.
+    kept follows the same reasoning.
 
-    IF/ID pipeline register 不是每個 cycle 都要存。
-    只有 IF 真的抓到一條指令的那個 cycle，才要把指令存進去。
-    如果 IF 這個 cycle 沒抓（例如 stall），記憶體輸出的東西沒有意義，就不能存，否則會蓋掉 IF/ID 裡原本的指令。
-    所以 pipeline 需要一個訊號說「這個 cycle 記憶體的輸出是有效的指令」，有它才存。
-    這就是fresh。
+    The IF/ID pipeline register is not written in every cycle.
+    The instruction is stored only in a cycle in which IF really fetched one.
+    If IF fetched nothing this cycle (e.g. a stall), the memory output means nothing and must not be stored, or it would overwrite the instruction already in IF/ID.
+    So the pipeline needs a signal saying "the memory output this cycle is a valid instruction", and stores only with it.
+    That is fresh.
     */
 
     when ( fresh ) { kept := io.data }
 
-    // (2) R 送出的資料
-    //     io.data 有效的那個 cycle → 直接用 io.data（kept 這個 cycle 還沒存進去）
-    //     之後的 cycle            → 用存起來的 kept
+    // (2) The data that R sends
+    //     The cycle in which io.data is valid -> use io.data directly (kept has not stored it yet in this cycle)
+    //     The later cycles                    -> use the stored kept
     io.r.bits.data := Mux( fresh, io.data, kept )
   } else {
     io.r.bits.data := RegEnable(io.data, io.ar.fire)

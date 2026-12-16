@@ -86,41 +86,41 @@ class Axi4LiteDecoder(regions: Seq[Region], mutant: Option[String] = None) exten
   // (AMBA AXI4-Lite spec §A3.4.4; bootcamp 2.3 for `Mux1H`; handout §T5.3).
 
   /*
-  用法：Mux1H(選擇的那一排 bit, 每個位置對應的值)
-  意思：那一排 bit 裡只有一個是 1，Mux1H 就回傳那個位置對應的值。
+  Usage: Mux1H(the row of select bits, the value for each position)
+  Meaning: exactly one bit of that row is 1, and Mux1H returns the value for that position.
   */
 
-  // master 的讀取請求被收下：decoder 有空，而且
-  //   位址沒有對應的 slave → decoder 自己馬上收
-  //   位址有對應的 slave   → 那個 slave 收了
-  io.master.ar.ready := ar_open && ( ar_none || Mux1H( ar_hit, io.slaves.map(_.ar.ready) ) ) // decoder 告訴 master「你這個 cycle 送來的讀取請求，我收下了」。
+  // The master's read request is taken: the decoder is free, and
+  //   the address has no matching slave -> the decoder takes it itself at once
+  //   the address has a matching slave  -> that slave took it
+  io.master.ar.ready := ar_open && ( ar_none || Mux1H( ar_hit, io.slaves.map(_.ar.ready) ) ) // The decoder tells the master "I took the read request you sent this cycle".
 
   /*
-  CPU 執行 lw t0, 0(a0) 時，只會送出一個位址，例如 0x1000_0000。
-  它不知道、也不管這個位址是 RAM 還是 UART。
-  所以中間需要一塊硬體，看位址決定送給哪個裝置。這就是 decoder。
-  計組裡叫做 address decoding：用位址的高位元判斷要選哪一顆晶片。
+  When the CPU executes lw t0, 0(a0), it only sends out an address, e.g. 0x1000_0000.
+  It does not know, and does not care, whether this address is the RAM or the UART.
+  So a piece of hardware in between looks at the address and decides which device to send it to. That is the decoder.
+  Computer organization calls it address decoding: the high bits of the address decide which chip to select.
   */
 
-  // io.master.r.valid：decoder 在 R 通道告訴 master「你那筆讀取的回應，這個 cycle 送到了」
-  //   方向：decoder → master（R 是回應的通道，所以 valid 是 decoder 給的，不是 master 給的）
+  // io.master.r.valid: on the R channel, the decoder tells the master "the response to your read arrives this cycle"
+  //   Direction: decoder -> master (R is a response channel, so the decoder gives valid, not the master)
   //
-  //   兩個條件都要成立：
-  //   1. r_active = 1：有一筆讀取已經被收下，還在等回應
-  //      （r_active 是 register，AR 被收下的下一個 cycle 才變 1，所以最早下一個 cycle 才回應）
-  //   2. 看那筆讀取當初送去哪裡（用存起來的 r_none、r_sel，不是這個 cycle 的 ar_none、ar_hit）：
-  //      - r_none = 1：位址沒有任何裝置，沒送給 slave → decoder 自己回應（DECERR），直接是 1
-  //      - 否則：r_sel 記著當初送給哪個 slave → 要那個 slave 這個 cycle 送出 R（它的 r.valid = 1）
+  //   Both conditions must hold:
+  //   1. r_active = 1: a read has been taken and is still waiting for its response
+  //      (r_active is a register that becomes 1 only in the cycle after AR is taken, so the response comes in the next cycle at the earliest)
+  //   2. Look at where that read was sent (using the stored r_none and r_sel, not this cycle's ar_none and ar_hit):
+  //      - r_none = 1: no device at the address, nothing was sent to a slave -> the decoder responds itself (DECERR), so it is simply 1
+  //      - otherwise: r_sel remembers which slave it was sent to -> that slave must send R this cycle (its r.valid = 1)
   //
-  //   例子：lw 讀 0x1000_0000（UART）→ r_sel 的 UART 那個 bit = 1
-  //         → 等到 UART 的 r.valid = 1 那個 cycle，io.master.r.valid 才是 1
+  //   Example: lw reads 0x1000_0000 (UART) -> the UART bit of r_sel = 1
+  //         -> io.master.r.valid is 1 only in the cycle in which the UART's r.valid = 1
 
-  // r_sel: register，一排 bit，那筆讀取當初送給哪個 slave，那個 bit 就是 1
+  // r_sel: a register, a row of bits; the bit of the slave that the read was sent to is 1
   io.master.r.valid := r_active && ( r_none || Mux1H( r_sel, io.slaves.map(_.r.valid) ) )
 
-  // io.master.r.bits：R 通道的回應內容，data（資料）和 resp（回應碼）分開給
-  //   r_none = 1：位址沒有任何裝置 → decoder 自己回：資料 0，回應碼 unmapped_resp（DECERR，位址沒有裝置要回的碼）
-  //   否則：用 r_sel 挑出當初那個 slave，轉交它的資料和回應碼
+  // io.master.r.bits: the content of the R channel's response, data and resp given separately
+  //   r_none = 1: no device at the address -> the decoder answers itself: data 0, response code unmapped_resp (DECERR, the code for an address with no device)
+  //   otherwise: use r_sel to pick that slave, and pass on its data and response code
   io.master.r.bits.data := Mux( r_none, 0.U, Mux1H( r_sel, io.slaves.map(_.r.bits.data) ) )
   io.master.r.bits.resp := Mux( r_none, unmapped_resp, Mux1H( r_sel, io.slaves.map(_.r.bits.resp) ) )
 
@@ -158,29 +158,29 @@ class Axi4LiteDecoder(regions: Seq[Region], mutant: Option[String] = None) exten
   // its AW and W taken at once, reaches no slave, and is answered here with `unmapped_resp`
   // (AMBA AXI4-Lite spec §A3.3.1 and §A3.4.4; handout §T5.3).
 
-  // io.master.aw.ready：decoder 告訴 master「你這個 cycle 送來的寫入位址，我收下了」
-  //   decoder 有空（aw_open），而且
-  //   位址沒有對應的 slave（aw_none）→ decoder 自己馬上收
-  //   位址有對應的 slave → 用 aw_hit 挑出那個 slave，看它收了沒
+  // io.master.aw.ready: the decoder tells the master "I took the write address you sent this cycle"
+  //   the decoder is free (aw_open), and
+  //   the address has no matching slave (aw_none) -> the decoder takes it itself at once
+  //   the address has a matching slave -> use aw_hit to pick that slave, and see whether it took it
   io.master.aw.ready := aw_open && ( aw_none || Mux1H( aw_hit, io.slaves.map(_.aw.ready) ) )
 
-  // io.master.w.ready：decoder 告訴 master「你這個 cycle 送來的寫入資料，我收下了」
-  //   W 沒有位址，要跟著同一筆寫入的 AW 走，所以多一個條件：要知道它去哪（w_known）
-  //   有空（w_open）、知道去哪（w_known），而且
-  //   沒有對應的 slave（w_lost）→ decoder 自己馬上收
-  //   有對應的 slave → 用 w_hit 挑出那個 slave，看它收了沒
+  // io.master.w.ready: the decoder tells the master "I took the write data you sent this cycle"
+  //   W has no address and follows the AW of the same write, so there is one more condition: where it goes must be known (w_known)
+  //   free (w_open), destination known (w_known), and
+  //   no matching slave (w_lost) -> the decoder takes it itself at once
+  //   a matching slave -> use w_hit to pick that slave, and see whether it took it
   io.master.w.ready := w_open && w_known && ( w_lost || Mux1H( w_hit, io.slaves.map(_.w.ready) ) )
 
-  // io.master.b.valid：decoder 在 B 通道告訴 master「你那筆寫入的回應，這個 cycle 送到了」
-  //   方向：decoder → master
-  //   AW 和 W 都已經收下（b_due），而且
-  //   當初沒送到任何 slave（w_none）→ decoder 自己回應，直接是 1
-  //   當初送到某個 slave → 用 w_sel 挑出那個 slave，看它送出 B 了沒
+  // io.master.b.valid: on the B channel, the decoder tells the master "the response to your write arrives this cycle"
+  //   Direction: decoder -> master
+  //   AW and W have both been taken (b_due), and
+  //   it was not sent to any slave (w_none) -> the decoder responds itself, so it is simply 1
+  //   it was sent to a slave -> use w_sel to pick that slave, and see whether it has sent B
   io.master.b.valid := b_due && ( w_none || Mux1H( w_sel, io.slaves.map(_.b.valid) ) )
 
-  // io.master.b.bits.resp：B 通道的回應碼（B 只有 resp，寫入不回傳資料）
-  //   當初沒送到任何 slave（w_none）→ decoder 自己回 unmapped_resp（DECERR）
-  //   否則：用 w_sel 挑出當初那個 slave，轉交它的回應碼
+  // io.master.b.bits.resp: the response code of the B channel (B has only resp; a write returns no data)
+  //   it was not sent to any slave (w_none) -> the decoder answers unmapped_resp (DECERR) itself
+  //   otherwise: use w_sel to pick that slave, and pass on its response code
   io.master.b.bits.resp := Mux( w_none, unmapped_resp, Mux1H( w_sel, io.slaves.map(_.b.bits.resp) ) )
 
 }
@@ -230,61 +230,61 @@ class Axi4LiteArbiter extends Module {
   // 3.2_interlude (Decoupled); handout §T5.3).
 
   /*
-  T4 的 CPU 有兩個記憶體埠，而且兩個可能在同一個 cycle 都要存取：
-    一個抓指令
-    一個做 load / store
-  --> structural hazard: 如果整台電腦只有一個memory，一個port，同一cycle，IF和MEM都要用他
-  有些記憶體或周邊一次只能接一個請求。
-  所以當兩個port同一個 cycle 都要找同一個裝置時，需要有人決定先讓哪一個進去。5.2 寫的就是這個決定
-  課本的兩種解法：
-  1. 分開的指令記憶體和資料記憶體（I-mem、D-mem），各有各的埠，就不會撞。
-  2. 只有一個port的話，讓 MEM 先，IF stall 一個 cycle。
+  The CPU of T4 has two memory ports, and both may want an access in the same cycle:
+    one fetches instructions
+    one does load / store
+  --> structural hazard: if the whole computer has only one memory with one port, IF and MEM both want it in the same cycle
+  Some memories and peripherals can take only one request at a time.
+  So when both ports want the same device in the same cycle, something must decide which one goes first. 5.2 writes this decision
+  The two solutions of the textbook:
+  1. Separate instruction and data memories (I-mem, D-mem), each with its own port, so they never collide.
+  2. With only one port, let MEM go first, and stall IF for one cycle.
   */
 
   /*
-  T4 的 IF 和 MEM 各有一個記憶體埠，接到 T5 的兩個 Axi4LiteMaster：
-    - I master：IF 的請求從這裡出去, CPU 的指令埠（fetch），負責抓指令
-    - D master：MEM 的 load / store 從這裡出去, CPU 的資料埠（load/store）
+  IF and MEM of T4 each have a memory port, connected to the two Axi4LiteMasters of T5:
+    - I master: IF's requests go out here, the CPU's instruction port (fetch), which fetches instructions
+    - D master: MEM's load / store go out here, the CPU's data port (load/store)
 
-  slave：請求要去的「記憶體或裝置」，例如 RAM、UART、VGA，會等master來找他。
-    - RAM：有兩個埠，IF 和 MEM 各用一個 → 解法 1，不會撞。
-    - ROM、UART 等：只有一個埠 → 可能撞 → 用解法 2。
+  slave: the "memory or device" that a request goes to, e.g. RAM, UART, VGA; it waits for a master to come to it.
+    - RAM: has two ports, IF and MEM use one each -> solution 1, no collision.
+    - ROM, UART and so on: only one port -> they may collide -> use solution 2.
 
-  arbiter（仲裁器）：就是實作解法 2 的那塊硬體：
-    - 放在只有一個埠的 slave 前面。
-    - 撞到的時候，決定這個 cycle 讓誰用。
+  arbiter: the piece of hardware that implements solution 2:
+    - It sits in front of a slave with only one port.
+    - On a collision, it decides who uses it this cycle.
 
-    - 程式裡：D 接在 io.high，I 接在 io.low
-    - arbiter 左邊的兩個輸入埠的名字（L144-145）：
-        io.high：優先權高的那一邊，接 D master，也就是撞到的時候讓high先，原因是MEM裡的指令比較老，需要先讓他完成
-        io.low：優先權低的那一邊，接 I master
-      接法在 L263-264：
+    - In the code: D is connected to io.high, I to io.low
+    - The names of the two input ports on the arbiter's left side (L144-145):
+        io.high: the side with the higher priority, connected to the D master; on a collision high goes first, because the instruction in MEM is older and must complete first
+        io.low: the side with the lower priority, connected to the I master
+      The connection is at L263-264:
         arbiter.io.high <> d_decoder.io.slaves(k)
         arbiter.io.low <> i_decoder.io.slaves(k)
-    意思是：兩邊同時要的時候，D 先。
+    Meaning: when both sides want it at the same time, D goes first.
   */
 
-  // (1) 這個 cycle AR 給誰
-  //     情況 2（被鎖住 ar_kept=1）：給上次那一邊(上個cycle)
-  //     情況 1（自由選 ar_kept=0）：high 有要求就給 high (ar_low = 0)，否則給 low (ar_low = 1)
-  // io.high.ar.valid：MEM（high）這個 cycle 有讀取請求
+  // (1) Who gets AR this cycle
+  //     Case 2 (ar_kept=1, a request is held): give it to the same side as last time (the previous cycle)
+  //     Case 1 (ar_kept=0): if high requests, give it to high (ar_low = 0), otherwise to low (ar_low = 1)
+  // io.high.ar.valid: MEM (high) has a read request this cycle
   ar_low := Mux( ar_kept, ar_owner, !io.high.ar.valid )
   /*
-  MEM 有要（io.high.ar.valid = 1）→ ar_low = 0 → 給 MEM
-  MEM 沒要（io.high.ar.valid = 0）→ ar_low = 1 → 給 IF
+  MEM requests (io.high.ar.valid = 1) -> ar_low = 0 -> give it to MEM
+  MEM does not request (io.high.ar.valid = 0) -> ar_low = 1 -> give it to IF
   */
 
-  // (2) 記住：這個 cycle slave 看到了 valid 但沒收 → 下個 cycle 要鎖住
+  // (2) Remember: the slave saw valid this cycle but did not take it -> the grant must be held in the next cycle
 
   /*
-  ar_kept（L150）：上一個 cycle，slave 有沒有「看到請求但沒收」
-    - 1 = 有，這個 cycle 被鎖住；但不知道被鎖上的是誰，所以要看ar_owner去判斷
-    - 0 = 沒有，這個 cycle 照一般情況決定 (自由選)
-  ar_owner（L151）：它是一個 register，存的是「上一個 cycle 的 ar_low」，也就是上一個 cycle 讀取 port 給了誰
-    - true = low（IF）
-    - false = high（MEM）
+  ar_kept (L150): in the previous cycle, did the slave "see a request but not take it"
+    - 1 = yes, the grant is held this cycle; but this does not say whose request is held, so ar_owner decides that
+    - 0 = no, this cycle decides as usual (case 1)
+  ar_owner (L151): a register that stores "the ar_low of the previous cycle", i.e. who got the read port in the previous cycle
+    - true = low (IF)
+    - false = high (MEM)
   */
-  ar_kept  := io.slave.ar.valid && !io.slave.ar.ready // valid：送的一方說「我這個 cycle 有東西要送」 // ready：收的一方說「我這個 cycle 可以收」
+  ar_kept  := io.slave.ar.valid && !io.slave.ar.ready // valid: the sending side says "I have something to send this cycle" // ready: the receiving side says "I can take it this cycle"
   ar_owner := ar_low
 
 
@@ -331,43 +331,43 @@ class Axi4LiteArbiter extends Module {
   // keep that in; `b_due` and `w_free` read them (handout §T5.3).
 
   /*
-  w_free：這個 cycle，這個 slave 能不能開始一筆新的寫入（L186）
-  - 1 = 可以開始新寫入 → 照 MEM 優先決定給誰：MEM 有寫入請求就給 MEM，沒有就給 IF
-  - 0 = 上一筆寫入還沒做完（B 還沒回來）→ 沿用上一筆的 master（w_owner），不看 MEM 有沒有要
+  w_free: in this cycle, whether this slave can start a new write (L186)
+  - 1 = a new write can start -> decide by MEM priority: give it to MEM if MEM has a write request, otherwise to IF
+  - 0 = the previous write is not done yet (its B has not come back) -> keep the master of the previous write (w_owner), whatever MEM requests
 
-  w_free = 1 的兩種情況：
-  - 沒有寫入在佔用這個 slave（!w_held）
-  - 有寫入在佔用，但它的 B 這個 cycle 剛好回來，這筆寫入就在這個 cycle 結束（io.slave.b.fire）
+  The two cases with w_free = 1:
+  - no write occupies this slave (!w_held)
+  - a write occupies it, but its B comes back in this very cycle, so that write ends in this cycle (io.slave.b.fire)
 
-  和除法器對照：w_held 是除法器 busy，w_free 是「這個 cycle 能不能開始新的除法」除法器沒在忙，或這個 cycle 剛好算完）
+  Compared with the divider: w_held is the divider's busy, w_free is "can a new division start this cycle" (the divider is not busy, or it finishes in this very cycle)
 
-  w_owner：佔用中的那筆寫入是誰的（1 = IF，0 = MEM）
-  io.high.aw.valid：MEM 這個 cycle 有沒有寫入請求
+  w_owner: whose write is the one occupying the slave (1 = IF, 0 = MEM)
+  io.high.aw.valid: whether MEM has a write request this cycle
   */
 
-  // w_low：這個 cycle 寫入 port 給誰（1 = IF/low，0 = MEM/high）
-  //   可以自由選（w_free）：MEM 有要就給 MEM，否則給 IF
-  //   被佔用：給佔用中的那一邊
+  // w_low: who gets the write port this cycle (1 = IF/low, 0 = MEM/high)
+  //   when a new write can start (w_free): give it to MEM if MEM requests, otherwise to IF
+  //   when occupied: give it to the side that occupies it
   w_low := Mux( w_free, !io.high.aw.valid, w_owner )
 
   /*
-  w_held：下一個 cycle，這個 slave 是否有一筆寫入還沒做完（L181）
-  - 1 = 有：另一個 master 的寫入要等
-  - 0 = 沒有：可以開始新的寫入
+  w_held: in the next cycle, whether this slave has a write that is not done yet (L181)
+  - 1 = yes: a write of the other master must wait
+  - 0 = no: a new write can start
 
-  分兩種情況決定：
-  1. 這個 cycle w_free = 0（上一筆寫入的 B 還沒回來）
-     → 下個 cycle 還沒做完：w_held = 1（true.B）
-  2. 這個 cycle w_free = 1（這個 cycle 可以開始新的寫入，照 MEM 優先決定給誰）
-     - aw_valid = 1：被選中的那個 master 有 AW 寫入請求 → 新的寫入從這個 cycle 開始
-       → 下個 cycle w_held = 1
-     - aw_valid = 0：被選中的那個 master 沒有寫入請求 → 沒有寫入開始
-       → 下個 cycle w_held = 0
-     所以這種情況 w_held = aw_valid
+  It is decided in two cases:
+  1. In this cycle w_free = 0 (the B of the previous write has not come back)
+     -> not done in the next cycle either: w_held = 1 (true.B)
+  2. In this cycle w_free = 1 (a new write can start this cycle; who gets it is decided by MEM priority)
+     - aw_valid = 1: the selected master has an AW write request -> a new write starts this cycle
+       -> w_held = 1 in the next cycle
+     - aw_valid = 0: the selected master has no write request -> no write starts
+       -> w_held = 0 in the next cycle
+     So in this case w_held = aw_valid
   */
   w_held := Mux( w_free, aw_valid, true.B )
 
-  // w_owner：佔用的那筆寫入是誰的（記住這個 cycle 給了誰）
+  // w_owner: whose write occupies the slave (remember who got it this cycle)
   w_owner := w_low
 
   io.high.b.valid  := io.slave.b.valid && b_due && !w_owner

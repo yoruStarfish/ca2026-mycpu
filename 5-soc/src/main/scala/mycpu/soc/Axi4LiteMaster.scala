@@ -113,75 +113,75 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
 
 
   /*
-  T4 的 CPU 用的是一個簡單的記憶體介面（io.core）：
-    - CPU 送一個請求：位址，加上寫入資料和 wstrb。
-    - 過幾個 cycle，收到一個回應：讀到的資料，加上有沒有錯誤。
-  T5 要把 CPU 接到 AXI4-Lite 匯流排上。記憶體、UART、VGA 都掛在這條匯流排上。
-  - AXI4-Lite 的規則比 CPU 的介面複雜：它有 5 條通道，每條都有自己的 valid / ready。
+  The CPU of T4 uses a simple memory interface (io.core):
+    - The CPU sends a request: an address, plus the write data and wstrb.
+    - A few cycles later it gets a response: the data read, plus whether there was an error.
+  T5 connects the CPU to an AXI4-Lite bus. The memory, the UART and the VGA all hang on this bus.
+  - The rules of AXI4-Lite are more complex than the CPU's interface: it has 5 channels, each with its own valid / ready.
 
-  * Axi4LiteMaster 這個模組 = 翻譯器
-    左邊接 CPU（io.core），右邊接 AXI 匯流排（io.axi）。
-    把 CPU 的請求翻成 AXI 的格式送出去，再把 AXI 的回應翻回 CPU 的格式。
+  * The Axi4LiteMaster module = a translator
+    The CPU (io.core) is on its left, the AXI bus (io.axi) on its right.
+    It translates the CPU's request into the AXI format and sends it out, then translates the AXI response back into the CPU's format.
   */
 
   /*
-  slave = 接收請求、做事、再回應的裝置。
-  - 它不會自己發請求，只會等 master 來找它。
-  - 每個 slave 佔一段位址。CPU 用 lw / sw 存取那段位址，就是在找那個 slave。
+  slave = a device that receives a request, does the work, then responds.
+  - It never issues a request by itself; it only waits for a master to come to it.
+  - Each slave owns a range of addresses. When the CPU accesses that range with lw / sw, it is talking to that slave.
 
-  T5 的 7 個 slave:
-  0x0000_1000 boot ROM：開機程式。CPU 一開機先跑這裡
-  0x0200_0000 CLINT：T3 的計時器（mtime、timer interrupt）
-  0x1000_0000 UART：印字、收鍵盤輸入
-  0x1000_1000 SimCtrl：只在模擬時用，例如通知模擬結束
-  0x2000_0000 VGA：畫面
-  0x2010_0000 phone：一個小螢幕和它的輸入
-  0x8000_0000 RAM：記憶體，程式和資料都在這裡
+  The 7 slaves of T5:
+  0x0000_1000 boot ROM: the boot program. The CPU runs this first after power-on
+  0x0200_0000 CLINT: the timer of T3 (mtime, timer interrupt)
+  0x1000_0000 UART: prints characters, receives keyboard input
+  0x1000_1000 SimCtrl: used only in simulation, e.g. to signal the end of the simulation
+  0x2000_0000 VGA: the screen
+  0x2010_0000 phone: a small screen and its input
+  0x8000_0000 RAM: the memory, where both the program and the data are
   */
 
   /*
-  AXI4-Lite：CPU 和記憶體/周邊之間的「匯流排規則」。它有 5 條通道：
-  AR：送「我要讀哪個位址」// AR 通道 -> 也就是AR負責送要讀的位址
-  R：送回「讀到的資料」 // 要讀的資料走R: 記憶體 to master
-  AW：送「我要寫哪個位址」 // AW 通道 -> 也就是AW負責送要寫的位址
-  W：送「要寫的資料」 // 要寫的資料走W: master to 記憶體
-  B：寫入記憶體做完之後，記憶體用B通道告訴master「寫完了」(只有回傳這個回應碼) // 記憶體 to master
-  VALID：送的那一方說「我這裡有東西要給你」。
-  READY：收的那一方說「我現在可以收」。
-  一次傳送成功：VALID 和 READY 同一個 cycle 都是 1，跟 T4 的 fire 一樣。
+  AXI4-Lite: the "bus rules" between the CPU and the memory/peripherals. It has 5 channels:
+  AR: sends "which address I want to read" // the AR channel -> i.e. AR carries the address to read
+  R: sends back "the data read" // the data read goes on R: memory to master
+  AW: sends "which address I want to write" // the AW channel -> i.e. AW carries the address to write
+  W: sends "the data to write" // the data to write goes on W: master to memory
+  B: after the write to memory is done, the memory tells the master "write done" on the B channel (it returns only this response code) // memory to master
+  VALID: the sending side says "I have something for you here".
+  READY: the receiving side says "I can take it now".
+  One transfer succeeds when VALID and READY are both 1 in the same cycle, like fire in T4.
   */
 
   /*
-  - start_read: 一個讀取請求剛開始的那一個 cycle 是 1，其他 cycle 都是 0
+  - start_read: 1 in the one cycle in which a read request starts, 0 in every other cycle
   - ar_wait:
-    讀取位址已經在送了，但記憶體還沒收。
-    初始值是 0。
-    因為它是 register，模板裡 ar_wait := ... 設定的是它下一個 cycle 的值。
-  - io.axi.ar.valid: 這個模組告訴記憶體「AR 通道上現在有一個讀取位址要給你」。
-    是 1 的時候，記憶體可以從 io.axi.ar.bits.addr 拿到位址
-  - io.axi.ar.ready: 記憶體告訴這個模組「我這個 cycle 可以收讀取位址」。
-    valid 和 ready 同一個 cycle 都是 1，位址才算真的送到記憶體。
+    The read address is already being sent, but the memory has not taken it yet.
+    Its initial value is 0.
+    Since it is a register, ar_wait := ... in the template sets its value for the next cycle.
+  - io.axi.ar.valid: this module tells the memory "there is a read address for you on the AR channel now".
+    When it is 1, the memory can take the address from io.axi.ar.bits.addr
+  - io.axi.ar.ready: the memory tells this module "I can take a read address this cycle".
+    Only when valid and ready are both 1 in the same cycle has the address really reached the memory.
 */
 
-  // ---- AR 通道 ----
+  // ---- AR channel ----
 
-  // (1) ar.valid：AR 通道上現在有沒有讀取位址要送給記憶體
-  // live 不在 reset(整個電路的重置訊號。reset=1 的期間，所有 register 都回到初始值，電路還不能正常工作)中
-  // 換句話說，live=1不重置，可以正常工作；live=0正在重置
-  //     條件：不在重置中，而且「讀取剛開始」或「位址還在等記憶體收」
+  // (1) ar.valid: whether there is a read address on the AR channel to send to the memory now
+  // live: not in reset (the reset signal of the whole circuit; while reset=1, every register returns to its initial value and the circuit cannot work normally yet)
+  // In other words, live=1: not in reset, it can work normally; live=0: in reset
+  //     Condition: not in reset, and either "a read just started" or "the address is still waiting for the memory to take it"
   io.axi.ar.valid := live && ( start_read || ar_wait )
 
-  // (2) ar_wait：下一個 cycle，讀取位址是否還在等記憶體收
-  //     設成 1：這個 cycle 送了位址（ar.valid=1），但記憶體沒收（ar.ready=0）
-  //     設成 0：這個 cycle 記憶體收了（ar.ready=1）
-  // 每條通道的 valid，要從請求開始那個 cycle 一直維持 1，直到對方 ready=1 的那個 cycle
+  // (2) ar_wait: in the next cycle, whether the read address is still waiting for the memory to take it
+  //     Set to 1: this cycle sent the address (ar.valid=1), but the memory did not take it (ar.ready=0)
+  //     Set to 0: the memory took it this cycle (ar.ready=1)
+  // The valid of each channel must stay 1 from the cycle in which the request starts until the cycle in which the other side has ready=1
   when ( io.axi.ar.valid && !io.axi.ar.ready ) {
     ar_wait := true.B
-  }.elsewhen ( io.axi.ar.ready ) { // ready代表收的那一方，也就是記憶體現在可以收位址
+  }.elsewhen ( io.axi.ar.ready ) { // ready is the receiving side, i.e. the memory can take the address now
     ar_wait := false.B
   }
 
-  // ---- AW 通道 ----
+  // ---- AW channel ----
 
   io.axi.aw.valid := live && ( start_write || aw_wait )
 
@@ -191,7 +191,7 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
     aw_wait := false.B
   }
 
-  // ---- W 通道 ----
+  // ---- W channel ----
 
   io.axi.w.valid := live && ( start_write || w_wait )
 
@@ -204,11 +204,11 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
 
   if (mutant.contains("drop-awvalid")) when(!start_write)(io.axi.aw.valid := false.B)
 
-  // ---- R 通道 ----
-  // 由於送東西的是記憶體，所以valid是由記憶體決定
-  io.axi.r.ready := true.B // 永遠是1，代表記憶體什麼時候送回來，master都當場收下
+  // ---- R channel ----
+  // The memory is the side that sends, so the memory decides valid
+  io.axi.r.ready := true.B // Always 1: whenever the memory sends something back, the master takes it on the spot
 
-  // ---- B 通道 ----
+  // ---- B channel ----
   io.axi.b.ready := true.B
 
   // [CA26: Exercise 5.1] The master: each VALID until its own READY, and the response to the core
@@ -219,27 +219,27 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
 
 
   /*
-  記憶體做完之後，會送回一個回應碼（2 個 bit），說明這次成功還是失敗。
-  回應碼從哪條通道回來，要看這次是讀還是寫：
-  - 讀：在 R 通道，io.axi.r.bits.resp
-  - 寫：在 B 通道，io.axi.b.bits.resp
-  resp 要選出這一次的回應碼。
+  When the memory is done, it sends back a response code (2 bits) saying whether this access succeeded or failed.
+  Which channel the response code comes back on depends on whether this is a read or a write:
+  - Read: on the R channel, io.axi.r.bits.resp
+  - Write: on the B channel, io.axi.b.bits.resp
+  resp must select the response code of this access.
   */
-  // resp：這一次的回應碼。寫入拿 B 通道的，讀取拿 R 通道的
-  // 目前這一筆是寫入就是1，讀取就是0
+  // resp: the response code of this access. A write takes the B channel's, a read takes the R channel's
+  // 1 if the current access is a write, 0 if it is a read
   val resp = Mux( is_write, io.axi.b.bits.resp, io.axi.r.bits.resp )
 
   io.core.resp.valid      := answered
   io.core.resp.bits.rdata := io.axi.r.bits.data
 
   /*
-  CPU 只想知道一件事：這次存取失敗了沒（1 = 失敗，0 = 成功）。
-  失敗的話，CPU 會把它變成 access fault 例外（T3 學過的 trap）
+  The CPU wants to know only one thing: did this access fail (1 = failed, 0 = succeeded).
+  If it failed, the CPU turns it into an access fault exception (the trap learned in T3)
 
-  - 0 = Axi4Lite.Resp.Okay：成功
-  - 2 = Axi4Lite.Resp.SlvErr：記憶體或裝置收到了，但回報錯誤
-  - 3 = Axi4Lite.Resp.DecErr：這個位址根本沒有裝置
-  - 1 在 AXI4-Lite 裡不存在
+  - 0 = Axi4Lite.Resp.Okay: success
+  - 2 = Axi4Lite.Resp.SlvErr: the memory or device received it, but reports an error
+  - 3 = Axi4Lite.Resp.DecErr: there is no device at this address at all
+  - 1 does not exist in AXI4-Lite
   */
   io.core.resp.bits.error := resp =/= Axi4Lite.Resp.Okay.U || resp === Axi4Lite.Resp.SlvErr.U || resp === Axi4Lite.Resp.DecErr.U
 }

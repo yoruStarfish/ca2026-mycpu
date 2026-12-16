@@ -71,15 +71,15 @@ class Axi4LiteChecker(maxOutstanding: Int = 1) extends Module {
   private val width = log2Ceil(maxOutstanding + 2) + 1
   val reads         = RegInit(0.U(width.W)) // AR transfers without their R
 
-  // 送到了、但還沒等到 B 的 AW 有幾個
+  // How many AWs have arrived but are still waiting for their B
   val addresses     = RegInit(0.U(width.W)) // AW transfers without their B
 
-  // 送到了、但還沒等到 B 的 W 有幾個
+  // How many Ws have arrived but are still waiting for their B
   val datas         = RegInit(0.U(width.W)) // W transfers without their B
 
   assert(!io.axi.r.valid || reads =/= 0.U, "AXI4-Lite: RVALID without an earlier AR transfer")
   assert(
-    // 照理來說，B出現了代表addresses和datas都不為0，如果其中一個是0，那就是B太早出現
+    // Normally, a B means that addresses and datas are both nonzero; if either one is 0, the B came too early
     !io.axi.b.valid || (addresses =/= 0.U && datas =/= 0.U),
     "AXI4-Lite: BVALID before both the AW and the W transfer of the write"
   )
