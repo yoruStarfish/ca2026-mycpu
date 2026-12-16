@@ -138,10 +138,11 @@ class MemoryAccess extends Module {
   /*
   Decide whether to request memory, when the access finishes, and which data it moved.
   */
-  // io.access: the core is enabled and this is an aligned load or store.
-  io.access := io.enable && (io.load || io.store) && !io.misaligned
+  // io.enable: cpu can request the memory in this cycle
+  // io.access: the core is an aligned load or store.
+  io.access :=  (io.load || io.store) && !io.misaligned
   // Send a memory request for a valid access.
-  io.dmem.req.valid := io.access
+  io.dmem.req.valid := io.enable && io.access
   // The instruction is done when there is no access or the port has responded.
   io.done := !io.access || io.dmem.resp.valid
   val accessMask = MuxLookup(size, 0.U(32.W))(
