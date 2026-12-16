@@ -1,0 +1,57 @@
+{
+ "schema": 2,
+ "student": "P76141500",
+ "email": "cooa6643@gmail.com",
+ "head": "c7b5ae9b3e264ff3a93b4df8ad1506e1ddf379c9",
+ "base": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "upstream": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CPU.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/Clint.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Fetch.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Stage.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteChecker.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteMaster.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteSlave.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteXbar.scala",
+  "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+  "software/programs/quiz-arith/routines.S",
+  "software/programs/quiz-enc/routines.S",
+  "software/programs/quiz-nn/routines.S",
+  "software/programs/quiz-sine/routines.S"
+ ],
+ "change_sha256": "28ed6985286ce8aa812617599dfbad8b8bdcd88a0ca3c192736a3780d788d5fd",
+ "questions": [
+  {
+   "file": "software/programs/quiz-arith/routines.S",
+   "line": 129,
+   "exercise": null,
+   "quote": "    srli    t2, a0, 16",
+   "prompt": "Which registers does this instruction read and write here, and which rule of the calling convention must the routine keep around it?",
+   "answer": "The branch jumps to .Lclz5_check8 when t2 is nonzero. Otherwise, it is increased by 16 since the upper 16 bits are al."
+  },
+  {
+   "file": "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+   "line": 280,
+   "exercise": "5.7",
+   "quote": "    The rule is at L92-97: pixel (x, y) is in word 20 * y + x / 8, in slot x % 8 of that word (4 bits per slot).",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "In the frame buffer, every 8 pixels constitute a word. This line of logic dtermines whic specific word in the frame buffer corresponds to given pixel at coordinates ()\u001b(x,y). The \"fb_word\" in the code is calculated by the rule.\nSince a \"tick\" occurs every two cycles, and the scrn pixel 'h' only changes when the tich value is 1, it follows that a word contains 32 screen pixels. While scanning a single pixel require two cycles, any change in state would occur at the 64 clock cycle."
+  }
+ ],
+ "answered_at": "2026-12-16T17:52:04+0800"
+}
