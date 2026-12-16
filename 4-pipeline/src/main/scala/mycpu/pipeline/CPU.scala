@@ -213,7 +213,12 @@ class CPU(
   // variants table of the handout says where each variant needs a branch's operands, and what
   // `HazardUnit` waits for; `no_result` is a source that never matches. MEM/WB always reaches ID,
   // through `forwarded` (handout §T4.3).
-  val id_from_mem = ?
+  val id_from_mem = if (early) mem_fwd else no_result // Whether ID may forward a value from EX/MEM.
+
+  /*
+  id_rs1 and id_rs2 are the source-register values available in ID.
+  They are stored in ID/EX for EX and used by EarlyBranch to compare a branch in ID.
+  */
   val id_rs1      = forwarded(d.rs1, regs.io.rs1Data, id_from_mem)
   val id_rs2      = forwarded(d.rs2, regs.io.rs2Data, id_from_mem)
 
@@ -268,7 +273,20 @@ class CPU(
   // that a trap removes from EX (its own interrupt, or an older instruction's exception) leaves
   // no division behind; it is fetched again and divides from the beginning. Mind which signals
   // `kill` may depend on (handout §T4.4).
-  ?
+
+  /*
+  Division takes multiple cycles, so its instruction waits in EX.
+  This logic decides whether EX has an instruction to execute (execute.io.valid)
+  and whether a trap cancels an in-progress division (execute.io.kill).
+  */
+  // div_held saves a division result when an older load waits in MEM for several cycles.
+  // The division cannot leave EX yet, so its result must be held until MEM can accept it.
+  execute.io.valid := ex.valid && !div_held // Prevent a held division from starting again while it remains in EX.
+
+  // kill abandons an in-progress division when its instruction in EX is canceled.
+  execute.io.kill  := flush_ex_mem
+  // T2 Execute passes execute.io.kill directly to divider.io.kill.
+
   execute.io.pc       := e.pc
   execute.io.decoded  := e.d
   execute.io.m        := e.m
@@ -383,7 +401,19 @@ class CPU(
   // that waits), and with which `mip`. A WFI that is reached with an interrupt due is preceded by
   // it; one that waits retires when it wakes, and the interrupt is taken after it (the WFI rules
   // of 3-csr-trap/README.md, "Interrupts and WFI"; Privileged spec §3.3.3; handout §T4.4).
-  ?
+
+  // An unfinished MEM instruction not removed by a trap remains in MEM next cycle.
+  mem_waiting := mem.valid && !completes && !trap
+  /*
+  An interrupt traps before the oldest instruction that has not committed.
+  mepc records that instruction's PC, already computed as oldest_pc.
+  */
+  // io.irq.valid means an interrupt is pending, enabled, and ready to be taken.
+  take_interrupt := csr.io.irq.valid && !mem_waiting
+
+  when(mem.valid && !mem_waiting) {
+    mem_mip := csr.io.mip
+  }
 
   // [CA26: Exercise 4.5] The commit stage: trap or commit
   // Contract: drive `completes`, `trap`, `commit` and `mem_free` (see their comments where they
@@ -393,7 +423,20 @@ class CPU(
   // MEM, never earlier; an instruction that traps neither commits nor goes on to WB. MEM can take
   // the next instruction when it is empty or its instruction leaves in this cycle, also by a trap
   // (handout §T4.4).
-  ?
+  /*
+  MEM is the commit stage. Each cycle, its instruction either remains there
+  while waiting for a response, commits and moves to WB, or traps without
+  committing or entering WB because of an exception or interrupt.
+  */
+  // Whether MEM's instruction finishes this cycle: memory has answered, and WFI has woken if applicable.
+  completes := mem.valid && memory.io.done && (!mm.sys.wfi || wake)
+  trap      := take_interrupt || (exception.valid && completes)
+  commit    := !trap && completes
+
+  // A load may wait in MEM for a memory response; EX/MEM must not overwrite it.
+  // mem_free indicates whether MEM can accept the next instruction from EX.
+  mem_free := !mem.valid || completes || trap // MEM is empty or its current instruction leaves this cycle.
+  // A trapped instruction also leaves MEM, making room for the next instruction.
   mret_commit := commit && mm.sys.mret
 
   csr.io.trap.interrupt := take_interrupt
@@ -463,7 +506,41 @@ class CPU(
   // instruction leaves ID while one that serializes has not committed. The stage registers'
   // `serializing` fields say what EX and MEM hold; an instruction in WB has committed
   // (Privileged spec §2.1 for the order of CSR accesses; handout §T4.5).
-  ?
+
+  /*
+  Commit is the point at which an instruction takes effect.
+  Before commit, an older trap can flush and cancel it. After commit, its
+  effects cannot be withdrawn.
+
+  Some instructions must execute alone: all older instructions must commit
+  before they advance, and younger instructions must wait until they commit.
+  This ordering is called serialization.
+
+  The Serialization paragraph of this class lists these instructions:
+    CSR instructions (such as csrr and csrw), so a read of minstret includes
+      exactly the preceding instructions;
+    mret
+    wfi
+    fence.i, which waits in ID for an older store to finish (exercise 4.3).
+  */
+
+  // sys is the decoded system instruction in ID.
+  serializing := sys.csr || sys.mret || sys.wfi || fencei // Whether ID holds a serializing instruction.
+
+  /*
+  A serializing instruction in ID waits until every older instruction has
+  committed. Commit happens in MEM, so an instruction in WB has already
+  committed; any instruction still in EX or MEM has not.
+  */
+
+  // head.valid indicates that ID holds an instruction.
+  // ex.valid indicates that EX holds an instruction.
+  serial_wait := head.valid && serializing && (ex.valid || mem.valid)
+
+  // ID also waits while a serializing instruction in EX or MEM has not committed.
+  behind_serial := (ex.valid && e.serializing) || (mem.valid && mm.serializing)
+
+
   id_issue := head.valid && ex_free && !hazard.io.stall && !serial_wait && !behind_serial && !flush_id_ex
   // a cycle that ID would lose to serialization anyway is not one lost to a data hazard
   id_bubble := Mux(
@@ -499,7 +576,29 @@ class CPU(
   // which the serialization of exercise 4.4 provides, and what the fetch unit holds or has
   // requested may be stale: the instructions after the fence.i are fetched again (Unprivileged
   // spec, "Zifencei"; T4-07; handout §T4.7).
-  ?
+  /*
+  fence.i ensures that instructions after a store that modifies code are
+  fetched again from memory.
+
+  sw   t0, 0(a0)     // Write a new instruction at address 0x100.
+  fence.i           // Ensure older stores finish and refetch later instructions.
+  jalr a0           // Jump to 0x100 and execute the new instruction.
+  The fetch unit may have fetched instructions after fence.i before the store
+  changed memory. Those stale instructions must be discarded, and fetching
+  must restart at the instruction after fence.i (pc + 4).
+
+  An overwritten instruction may already be in the fetch queue. Without a
+  flush, the pipeline would execute that old copy instead of refetching it.
+  */
+
+  /*
+  id_fencei is high for one cycle, when fence.i leaves ID for EX. It asks the
+  fetch unit to discard its queue and restart from id_target.
+
+  Before it can issue, fence.i remains in ID.
+  */
+  id_fencei := fencei && id_issue // id_issue means ID's instruction moves to EX at this cycle's end.
+  id_target := Mux(id_fencei, head.bits.pc + 4.U, id_branch.bits) // Target of a redirect from ID.
   val halt        = trap || mret_commit // every younger instruction is canceled
   val id_redirect = Wire(Bool())        // ID redirects the fetch unit: a branch resolved there, or a fence.i
   // [CA26: Exercise 4.3] Flushes and redirects, FENCE.I included
@@ -509,7 +608,21 @@ class CPU(
   // MEM, a taken branch or jump in EX, one resolved in ID and a fence.i each cancel exactly the
   // instructions younger than themselves, wherever those are, and the fetch goes on from the new
   // address (`id_target` for ID's). An older stage's redirect wins (handout §T4.4).
-  ?
+  flush.io.redirect := ex_redirect // A branch in EX redirects execution.
+  flush.io.halt     := halt // MEM has a trap or mret.
+  flush_id_ex       := flush.io.flushIdEx // PipelineFlush cancels ID's entry into EX.
+  flush_ex_mem      := flush.io.flushExMem // PipelineFlush cancels EX's entry into MEM.
+
+  // id_taken means EarlyBranch resolves a taken branch in ID.
+  // id_fencei means fence.i requires a refetch.
+  id_redirect := id_taken || id_fencei // ID tells the fetch unit to refetch in this cycle.
+
+  fetch.io.redirect.valid := flush.io.flushIfId || id_redirect // Whether the fetch unit refetches.
+  fetch.io.redirect.bits  := MuxCase(id_target, Seq( // Address from which to refetch.
+    trap  -> csr.io.trap.handler_pc,   // Highest priority.
+    mret_commit  -> csr.io.mret.pc,
+    ex_redirect  -> ex_target
+))
 
   // ======== the counters' view of the cycle (T3-04)
   val status = classifier.io.status

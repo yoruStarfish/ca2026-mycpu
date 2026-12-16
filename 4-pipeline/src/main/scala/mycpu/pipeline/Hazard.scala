@@ -74,5 +74,54 @@ class HazardUnit(variant: Variant) extends RawModule {
   // ahead of the consumer, the producer in MEM two. It must not stall for an operand that the
   // variant can forward in time, since the stall counts of `HazardSpec` are exact. `reads(p)` says
   // that the instruction depends on producer `p` (bootcamp 5.7, `Forward`; handout §T4.2).
-  ?
+
+  /*
+  add a1, t1, t1     // Producer: writes a1.
+  add s0, a1, a1     // Consumer: reads a1.
+  When the consumer is in ID, the producer has only reached EX, so the new
+  value of a1 is not ready. Advancing immediately would use the old value.
+  Stalling keeps the consumer in ID; forwarding sends a result directly from
+  a pipeline register once available, without waiting for register write-back.
+  Stall only when the needed value is unavailable, including via forwarding.
+  */
+
+  /*
+  - Background: branches such as beq and bne, and jalr, normally resolve in EX.
+    A taken branch then has two younger instructions on the wrong path, in ID
+    and IF. Flushing them costs two cycles.
+  - EarlyBranch:
+    Move comparison and target calculation to ID using a T1 Execute instance
+    (see CPU.scala). Only one wrong-path instruction has been fetched into IF,
+    so each taken branch costs one cycle.
+
+  - If the preceding instruction is still producing rs1 in EX, a branch in ID
+    must wait for that value.
+  - For add a1,... followed by beq a1,..., Forward needs no stall because beq
+    uses the value in EX via EX/MEM forwarding; EarlyBranch needs one stall cycle.
+  */
+
+  // Forward's interlock is also used by EarlyBranch.
+  // 1. ID reads a register written by a load/CSR in EX; its value arrives too late
+  //    in MEM to forward to EX in the next cycle.
+  // 2. ID reads a register written by a load/CSR still waiting in MEM; its value
+  //    will not be available in the next cycle.
+  forward := io.id.valid && ( (reads(io.ex) && io.ex.late) || (reads(io.mem) && io.mem.late && io.mem.waits) ) // Whether Forward must stall for a late operand.
+
+  // reads() checks validity, a write to rd other than x0, and actual use by ID.
+  // reads(io.ex): ID needs a register that EX will write.
+  // reads(io.mem): ID needs a register that MEM will write.
+
+  /*
+  io.mem.late means the MEM instruction is a load with a late result.
+  io.mem.waits means that instruction will remain in MEM next cycle.
+  */
+  io.stall := (variant match { // Whether ID must hold its instruction this cycle.
+    // Stall waits until a producer in EX or MEM reaches WB and writes the register file.
+    case Variant.Stall       => io.id.valid && ( reads(io.ex) || reads(io.mem) ) // Wait for the producer to reach WB.
+    case Variant.Forward     => forward // A ready result can be forwarded to EX before register write-back.
+
+    // 1. ID cannot use a value still being calculated in EX this cycle.
+    // 2. ID cannot yet use a load/CSR value produced by MEM at this cycle's end.
+    case Variant.EarlyBranch => forward || (io.id.valid && io.id.early && ( reads(io.ex) || (reads(io.mem) && io.mem.late))) // Extra stall when a branch or jalr resolves in ID.
+  })
 }

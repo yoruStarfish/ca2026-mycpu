@@ -84,7 +84,58 @@ class Fetch(resetPc: Long, depth: Int) extends Module {
   // response port, and after a redirect exactly the responses of the requests accepted up to and
   // including that cycle are dropped, whenever they arrive. Responses come in the order of the
   // requests (handout §T4.6; bootcamp 2.6 for `Decoupled`).
-  ?
+
+  /*
+  Start with the current outstanding count:
+    add 1 for a request accepted in this cycle;
+    subtract 1 for a response received in this cycle.
+  */
+  in_flight   := outstanding + req.fire.asUInt - resp.valid.asUInt // Requests still awaiting responses after this cycle.
+  outstanding := in_flight
+
+  // Decide whether to send a memory request in this cycle.
+  // outstanding counts accepted requests without responses.
+  // queue.io.count counts instructions currently in the queue.
+  // io.active means the CPU is running.
+  // depth limits instructions requested but not yet delivered to ID.
+  req.valid := io.active && (outstanding +& queue.io.count) < depth.U
+
+  /*
+  valid = 1, ready = 1: the request fires, and the PC advances by 4.
+  valid = 1, ready = 0: memory is busy; keep the PC and retry next cycle.
+  valid = 0, ready = 1: no request is being sent.
+  */
+  when (flush) {
+    pc := io.redirect.bits
+  }.elsewhen (req.fire) { // valid && ready
+    pc := pc + 4.U
+  }
+
+  /*
+  dropping is a register updated with the value for the next cycle.
+  It counts in-flight requests whose responses must be discarded.
+  */
+  when (flush) { // redirect
+    dropping := in_flight
+  }.elsewhen (resp.valid && dropping =/= 0.U) { // A response arrives while some responses still need discarding.
+    dropping := dropping - 1.U
+  }
+
+  // Decide whether to enqueue this cycle's response; keep drives queue.io.enq.valid.
+  /*
+  dropping === 0.U means the response is not an old one to discard.
+  A positive dropping count means requests from before the redirect remain unanswered.
+  Responses arrive in request order, so the current response must belong to an old request.
+  */
+  keep := resp.valid && dropping === 0.U && !flush
+
+  // expected_pc is a register updated with the value for the next cycle.
+  // It is the PC of the next instruction accepted into the queue.
+  when (flush) {
+    expected_pc := io.redirect.bits
+  }.elsewhen (keep) {
+    expected_pc := expected_pc + 4.U
+  }
 
   queue.io.enq.valid      := keep
   queue.io.enq.bits.pc    := expected_pc

@@ -14,9 +14,9 @@ import mycpu.csrtrap.HpmEvents
   * BEN-04). With `valid`, `bubble` means nothing.
   */
 class Slot[T <: Data](gen: T) extends Bundle {
-  val valid  = Bool()
-  val bubble = UInt(Stage.eventBits.W)
-  val bits   = gen
+  val valid  = Bool() // 1 means this slot holds a real instruction; 0 means it is a bubble.
+  val bubble = UInt(Stage.eventBits.W) // Event code explaining the bubble, for performance counters.
+  val bits   = gen // Instruction contents; meaningless when this slot is a bubble.
 }
 
 object Slot {
@@ -60,7 +60,15 @@ object Stage {
     // what a stall and a cancellation that meet require (work it out in handout §T4.1; `StageSpec`
     // checks it). A flush bubble is counted as a flush (its `bubble` is `flushEvent`). `bits` of
     // a bubble mean nothing (bootcamp 5.6, `Stage`).
-    ?
+    when (flush) {
+      r.valid  := false.B
+      r.bubble := flushEvent
+    }.elsewhen (enable) {
+      r := next // The Slot produced by the previous stage this cycle, with valid, bubble, and bits fields.
+      // next may itself be a bubble, such as a load-use stall produced while ID cannot issue.
+      // Stage accepts it; next.bubble already records the reason.
+    }
+    // When neither condition holds, the register retains its value.
     r
   }
 }
