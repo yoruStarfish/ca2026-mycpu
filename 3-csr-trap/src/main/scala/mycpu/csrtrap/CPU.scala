@@ -152,7 +152,20 @@ class CPU(
   // started for it in the execute stage, and a division in progress for it is abandoned. The
   // divider's handshake and its `kill` are defined in `Divider` (T2), whose paragraph on
   // combinational paths says what `kill` may depend on (handout §T3.3).
-  ?
+
+  /*
+  sys.wfi is a Bool indicating whether the instruction at the PC is WFI.
+
+  wfi_waiting means that the WFI at the PC has waited for at least one cycle.
+  Cycle 100: the PC reaches WFI with no interrupt; waiting starts with wfi_waiting = 0.
+  Cycles 101–149: WFI is still waiting; wfi_waiting = 1.
+  Cycle 150: a timer interrupt arrives; WFI completes and the PC advances.
+  Cycle 151: the interrupt is taken, with mepc pointing to the instruction after WFI.
+  */
+
+  take_interrupt   := fetched &&  csr.io.irq.valid && !(sys.wfi && wfi_waiting)  // Fetch and interrupt request are valid, and this is not a WFI already waiting.
+  execute.io.valid := fetched && !take_interrupt   // Execute may start this instruction only when it is fetched and no interrupt is taken.
+  execute.io.kill  := take_interrupt   // Cancel an in-progress division when taking an interrupt.
 
   // ---- CSR instructions: presented in the cycle in which they execute (they never wait)
   val cmd = csr.io.csr.cmd
@@ -181,6 +194,7 @@ class CPU(
   val exception = CPU.exception(causes)
 
   // ---- the end of the instruction
+  // completes: the instruction finishes in this cycle.
   val completes = Wire(Bool()) // the instruction at the pc is over in this cycle
   val trap      = Wire(Bool()) // a trap is taken in this cycle: an interrupt, or an exception of the instruction
   val commit    = Wire(Bool()) // the instruction retires: it is over and changes the state
@@ -192,7 +206,30 @@ class CPU(
   // of this class: whether the WFI at the pc has already waited, and the `mip` its record shows.
   // `csr.io.irq.wake` says that an enabled interrupt is pending (`InterruptRequest`; Privileged
   // spec §3.3.3, "Wait for Interrupt"; handout §T3.3).
-  ?
+
+  completes := fetched && memory.io.done && execute.io.done && (!sys.wfi || csr.io.irq.wake) // The instruction at the PC finishes in this cycle.
+  // It is fetched, memory and execute are done, and WFI is absent or can wake.
+
+  wfi_waiting := fetched && sys.wfi && !completes && !trap
+  // A fetched WFI has not finished and has not trapped.
+
+  // mip (Machine Interrupt Pending) records current requests; see pending = mip & mie in 3.3.
+  // In its 32 bits, bit 3 is software, bit 7 timer, and bit 11 external interrupt pending.
+  // mepc (the PC) and MPIE (the global enable) preserve the pre-interrupt state.
+  when(fetched && sys.wfi && !wfi_waiting) {               // A fetched WFI has not waited yet.
+    wfi_mip := csr.io.mip // Remember mip when WFI first arrives and begins waiting.
+  }
+
+  /*
+  Cycle 100: WFI arrives with mip = 0x000 (nothing pending); save wfi_mip = 0x000.
+  Cycle 150: a timer interrupt arrives, mip = 0x080, and WFI completes.
+  The WFI retire record reports the arrival-time mip = 0x000, so the golden model sees
+  that no interrupt was pending when WFI arrived and agrees that the CPU had to wait.
+
+  The golden model checks whether WFI should wait using the interrupts pending when WFI
+  first arrived. The retire record is emitted only when WFI completes, after mip has changed.
+  Reporting the completion-time mip would wrongly suggest that WFI should not have waited.
+  */
 
   // [CA26: Exercise 3.7] Traps and commit: what an instruction that traps leaves undone
   // Contract: `trap` and `commit` as their comments above say, and `memory.io.enable`, the data
@@ -201,7 +238,34 @@ class CPU(
   // lists the effects that must not happen. Every effect below is gated by `commit` or `trap`
   // alone, and `MemoryAccess` explains why a request on the data port is an effect in itself
   // (`CsrFile` for the contract of its ports; handout §T3.2).
-  ?
+
+  // Decide whether the instruction takes effect in this cycle.
+  /*
+  An instruction can finish in three ways:
+  - Normal completion: commit = 1; register writes, memory writes, and jumps take effect.
+  - Exception: trap = 1, commit = 0; for example, an illegal instruction, ecall, or
+    a load access fault. The instruction must not write a register, CSR, or memory.
+    Trap entry saves mepc and mcause and jumps to mtvec instead.
+  - Interrupt before execution: trap = 1, commit = 0; the instruction does not execute.
+  */
+
+  // At startup or before instruction memory responds, fetched = 0.
+  // fetch.io.inst is then 0, which decodes as illegal and sets exception.valid.
+  // Gate the exception with completes so only a fetched, finished instruction can raise it.
+  trap              := take_interrupt || (exception.valid && completes)  // Interrupt, or an exception in a completed instruction.
+  commit            := !trap && completes   // The instruction finishes without a trap.
+  memory.io.enable  := fetched && !take_interrupt  // Allow a data-memory request only for a fetched instruction not preempted by an interrupt.
+
+  /*
+  - add without an interrupt: completes = 1, exception.valid = 0, take_interrupt = 0;
+    trap = 0, commit = 1, enable = 1.
+  - ecall without an interrupt: completes = 1, exception.valid = 1;
+    trap = 1, commit = 0.
+  - sw preempted by an interrupt: take_interrupt = 1;
+    trap = 1, commit = 0, enable = 0 (the store must not occur).
+  - lw waiting for memory: completes = 0, take_interrupt = 0;
+    trap = 0, commit = 0, enable = 1 (keep sending the request).
+  */
 
   csr.io.trap.interrupt := take_interrupt
   csr.io.trap.exception := trap && !take_interrupt
@@ -304,7 +368,22 @@ object CPU {
     // exception priority"); T3-02 fixes the order of the two memory causes. `c` has what the
     // stages found, with the target of a jump or branch and the address of an access
     // (`ExceptionCauses`; handout §T3.2).
-    ?
+
+    /*
+    The CPU stages place the conditions they detect in c. Determine:
+    - whether there is an exception (exception.valid);
+    - its type and the value to record in mtval (exception.bits).
+    */
+    exception.valid := c.fetch_fault || c.illegal || c.ebreak || c.ecall || c.target_misaligned || c.misaligned || c.fault   // Any one of these conditions raises an exception.
+    exception.bits  := PriorityMux(Seq(
+      c.fetch_fault       -> RaisedException(Trap.InstAccessFault.U, c.pc),
+      c.illegal           -> RaisedException(Trap.Illegal.U, c.inst),
+      c.ebreak            -> RaisedException(Trap.Breakpoint.U, c.pc),
+      c.ecall             -> RaisedException(Trap.EcallM.U, 0.U),
+      c.target_misaligned -> RaisedException(Trap.InstMisaligned.U, c.target),
+      c.misaligned        -> RaisedException(Mux(!c.store, Trap.LoadMisaligned.U, Trap.StoreMisaligned.U), c.addr),
+      c.fault             -> RaisedException(Mux(!c.store, Trap.LoadAccessFault.U, Trap.StoreAccess.U), c.addr)
+    ))
     exception
   }
 }

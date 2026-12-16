@@ -260,7 +260,31 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // value `rdata` and from `operand` (the source register, or the zero-extended immediate), for
   // each of the three operations of `CsrOp` (Unprivileged spec, "Zicsr" extension, the
   // descriptions of CSRRW, CSRRS and CSRRC; bootcamp 2.3 for `MuxLookup` and bitwise operators).
-  val wdata = ?
+
+  /*
+  CSRs control CPU behavior or record CPU state. Each CSR instruction reads the old
+  value into rd and computes a new value. The three operations differ as follows:
+  - csrrw (read-write): replace the whole CSR with operand.
+  - csrrs (read-set): set the CSR bits selected by 1 bits in operand; leave others unchanged.
+  - csrrc (read-clear): clear the CSR bits selected by 1 bits in operand; leave others unchanged.
+
+  Each has an immediate form (csrrwi, csrrsi, csrrci) with a 5-bit operand.
+  */
+
+  // rdata is the current (old) CSR value.
+  // operand is the value supplied by the instruction.
+  /*
+  A register form such as csrrs uses the value in rs1; an immediate form such as
+  csrrsi uses the instruction's 5-bit immediate. For csrrs and csrrc, operand is
+  a mask: each 1 bit selects a CSR bit to modify.
+  */
+  val wdata = MuxLookup(cmd.op, operand)(
+    Seq(
+      CsrOp.Rs -> (rdata | operand),
+      CsrOp.Rc -> (rdata & ~operand)
+    )
+  )
+
   io.csr.wdata := wdata
 
   val trap_taken = io.trap.exception || io.trap.interrupt
@@ -272,7 +296,14 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // at `addr`; which addresses are read-only is a property of the address (Privileged spec §2.1,
   // "CSR Address Mapping Conventions"). A CSR whose fields are hardwired or WARL is not
   // read-only in this sense: writing it is legal (handout §T3.1).
-  ?
+  writes         := cmd.op === CsrOp.Rw || cmd.rs1 =/= 0.U // Whether this instruction writes the CSR.
+
+  // Illegal if the CSR does not exist, or if a write targets a read-only CSR (address bits 11:10 = 11).
+  io.csr.illegal := io.csr.cmd.valid && (!exists || (writes && addr(11, 10) === "b11".U))// Whether this CSR instruction is illegal.
+
+  // io.csr.cmd.valid indicates a CSR instruction.
+  // A trap in this cycle cancels the instruction's CSR write.
+  io.csr.write   := io.csr.cmd.valid && writes && !io.csr.illegal && !trap_taken // Whether the CSR is actually written in this cycle.
 
   /** Whether the instruction writes the CSR at `a` in this cycle. */
   def writes_to(a: Int): Bool = io.csr.write && addr === a.U
@@ -326,7 +357,43 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // `writes_to(address)` says that the instruction writes that CSR in this cycle, with `wdata`;
   // a high half is 0x80 above its low half; `event_pulses(id)` is the pulse of event `id`
   // (Privileged spec §3.1.10 and §3.1.12; handout §T3.4; bootcamp 2.4 for `Cat`).
-  ?
+
+  /*
+  reg = mcycle
+  Address.Mcycle → low
+  Address.Mcycleh → low + 0x80
+  mcountinhibit(0) → mcountinhibit(n)
+  */
+  for ((reg, low, n) <- counters) {
+    val pulse =
+      if (n == 0) true.B
+      else if (n == 2) instruction_retired
+      else event_pulses(hpm_events(n - firstHpm))
+      /*
+      hpm_events(n - firstHpm) selects the event counted by this counter.
+      event_pulses(...) indicates whether that event occurs in this cycle.
+      */
+
+
+    // With mcycle = 100 and mcountinhibit(0) = 0, the next value is 101.
+    // With mcycle = 100 and mcountinhibit(0) = 1, the next value stays 100.
+    when(writes_to(low)) {
+      reg := reg(63, 32) ## wdata
+    }.elsewhen(writes_to(low + 0x80)) {      // Write the high half.
+      reg := wdata ## reg(31, 0)            // Replace the high 32 bits; preserve the low 32 bits.
+    }.elsewhen(pulse && !mcountinhibit(n)) {
+      reg := reg + 1.U
+    }
+
+    /*
+    - Why is there no increment on a write? The contract says a write replaces
+      that cycle's increment, so the next instruction reads the written value.
+    - Why use Scala if for pulse instead of when or Mux? n is known while the
+      circuit is generated, and each counter needs only its selected event circuit.
+    - Why is the high half at low + 0x80? This is the CSR address convention:
+      for example, mcycle is at 0xB00 and mcycleh is at 0xB80.
+    */
+  }
 
   // ---- interrupts (T3-03)
   val irq_cause = Wire(UInt(4.W))
@@ -336,7 +403,38 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // is the one the specification ranks highest; when none can, the cause is not looked at
   // (Privileged spec §3.1.9, "Machine Interrupt Registers", for the condition and the priority
   // order; §3.1.6.1 for the global enable; §3.3.3 for what ends a WFI; handout §T3.3).
-  ?
+  /*
+  This CPU supports three interrupts. Each has a cause code that is also its
+  bit position in mip and mie:
+
+  - Software interrupt: code 3 (Msi), requested by software.
+  - Timer interrupt: code 7 (Mti), requested when the timer reaches its target;
+    exercise 3.6 implements that timer.
+  - External interrupt: code 11 (Mei), requested by a device such as a UART.
+
+  Three CSR-related controls matter here:
+  - mip (Machine Interrupt Pending) records which interrupts are requested.
+    Bits 3, 7, and 11 represent the three interrupt types. A set bit means
+    the corresponding hardware interrupt line is requesting service.
+
+  - mie (Machine Interrupt Enable) selects which requests software permits.
+    Bits 3, 7, and 11 correspond to the same three types. For example,
+    mie = 0x80 enables only the timer interrupt.
+
+  - mstatus_mie is the global enable (bit 3 of mstatus). When it is 0, the
+    CPU takes no interrupts. Hardware clears it on trap entry so the handler
+    is not interrupted while it runs. // cpu can deal with interrupt when it is 1
+  */
+  val msi_pending = mip(Msi) && mie(Msi)   // 3
+  val mti_pending = mip(Mti) && mie(Mti)  // 7
+  val mei_pending = mip(Mei) && mie(Mei)   // 11
+  io.irq.wake  := msi_pending || mti_pending || mei_pending
+  io.irq.valid := io.irq.wake && mstatus_mie // Whether the CPU takes an interrupt now.
+  irq_cause := MuxCase(0.U, Seq(  // Select the highest-priority pending cause (4-bit code).
+      mei_pending -> Mei.U, // Highest priority.
+      msi_pending -> Msi.U, // Second priority.
+      mti_pending -> Mti.U // Lowest priority.
+  ))
   io.irq.cause := irq_cause
 
   // ---- trap return and trap entry (T3-02)
@@ -347,7 +445,34 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // saved and leaves the saved copy in the state the specification gives it. `MPP` is hardwired
   // in an M-mode-only hart and needs nothing (Privileged spec §3.1.6.1, "Privilege and Global
   // Interrupt-Enable Stack in mstatus register", and §3.3.2, "Trap-Return Instructions").
-  ?
+
+  /*
+  In a trap cycle, hardware updates these CSRs:
+
+  - mepc saves the interrupted instruction's address from io.trap.epc,
+    provided by the CPU. Trap return resumes from this address.
+
+  - mcause records the reason using two registers:
+    mcause_interrupt is 1 for an interrupt and 0 for an exception.
+    mcause_code is the cause code. For an exception it comes from
+    io.trap.cause (for example, 2 for an illegal instruction or 11 for ecall);
+    for an interrupt it comes from irq_cause (3, 7, or 11).
+
+  - mtval carries extra information: io.trap.tval for an exception (such as
+    the 32-bit illegal instruction) and 0 for an interrupt.
+    Two mstatus bits hold the interrupt-enable state:
+
+    mstatus_mpie receives the old mstatus_mie value.
+    mstatus_mie becomes 0 so the handler is not interrupted.
+  - If an interrupt and exception occur together, TrapPort gives priority
+    to the interrupt.
+
+  */
+  // After mret, restore the interrupt-enable state saved before trap entry.
+  when(mret_taken) {            // An mret completes in this cycle.
+    mstatus_mie  := mstatus_mpie  // Restore the saved enable value.
+    mstatus_mpie := true.B  // Set the value required by the specification.
+  }
 
   // [CA26: Exercise 3.4] Where a trap goes
   // Contract: `io.trap.handler_pc` is the address of the handler by `mtvec` (`mtvec_base` is
@@ -355,7 +480,22 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // is high and for an exception otherwise, modulo 2^32. `io.trap.interrupt` comes late in the
   // cycle, so no arithmetic may wait for it (`HandlerPathSpec` checks it; Privileged spec §3.1.7,
   // "Machine Trap-Vector Base-Address Register"; handout §T3.2; bootcamp 2.4 for `Cat`).
-  io.trap.handler_pc := ?
+
+  /*
+  mtvec is 32 bits divided into two fields:
+
+  - BASE (bits 31:2) is the handler's base address. The code stores it in
+    the 30-bit mtvec_base field; appending two zero bits yields an aligned address.
+
+  - MODE (bits 1:0) is stored in mtvec_mode: 0 means direct mode and
+    1 means vectored mode.
+  */
+
+  // Select the trap handler address.
+  val base       = mtvec(31, 2) ## 0.U(2.W)   // Append two zeros to BASE for a 32-bit address.
+  val exc_pc     = base   // Exception handler address.
+  val irq_pc     = base + (irq_cause << 2)   // Interrupt handler address.
+  io.trap.handler_pc := Mux(mtvec_mode === 1.U && io.trap.interrupt, irq_pc, exc_pc)   // Select the final address.
 
   // a core's pc is always word-aligned (IALIGN is 32), it takes only an interrupt that is
   // requested, and it raises only the exceptions of T3-02
@@ -374,7 +514,14 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // high, and what `mtval` gets). Nothing else writes these registers in such a cycle: a CSR
   // write and an `mret` are canceled above (Privileged spec §3.1.6.1 for `mstatus`, §3.1.14
   // `mepc`, §3.1.15 `mcause` and its Interrupt bit, §3.1.16 `mtval`; handout §T3.2).
-  ?
+  when(trap_taken) {                      // A trap occurs in this cycle.
+    mepc             := io.trap.epc // Address of the interrupted instruction.
+    mcause_interrupt := io.trap.interrupt  // Whether the trap is an interrupt.
+    mcause_code      := Mux(io.trap.interrupt, irq_cause, io.trap.cause) // Interrupt or exception cause code.
+    mtval            := Mux(io.trap.interrupt, 0.U, io.trap.tval)        // Additional trap information.
+    mstatus_mpie     := mstatus_mie    // Save the global interrupt enable.
+    mstatus_mie      := false.B        // Disable interrupts during the handler.
+  }
 }
 
 object CsrFile {

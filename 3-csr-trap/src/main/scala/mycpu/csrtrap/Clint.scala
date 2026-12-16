@@ -93,7 +93,28 @@ class Clint(tickDivisor: Int = 1) extends Module {
   // timer interrupt is pending, from the two 64-bit registers alone, so it needs no acknowledge
   // (handout §T3.5; bootcamp 2.4 for `Cat` and bit ranges; Privileged spec §3.2.1, "Machine
   // Timer Registers", for when the interrupt is pending).
-  ?
+
+  /*
+  CLINT (Core-Local Interruptor) is a timer device, not a CSR. It is mapped
+  into memory, so software reads and writes it with lw and sw, like the T1 UART.
+  It generates two interrupt requests: the already implemented software
+  interrupt msip and the timer interrupt mtip implemented in this exercise.
+  */
+
+  // mtimecmp: replace only the half addressed by a write.
+  when(write && at(MtimecmpLo)) { mtimecmp := mtimecmp(63, 32) ## wdata }
+  when(write && at(MtimecmpHi)) { mtimecmp := wdata ## mtimecmp(31, 0) }
+
+  // mtime: first compute the 64-bit value after applying a write.
+  val written = MuxCase(mtime, Seq(
+    (write && at(MtimeLo)) -> mtime(63, 32) ## wdata,
+    (write && at(MtimeHi)) -> wdata ## mtime(31, 0)
+  ))
+  // mtime: then add the tick.
+  mtime := written + tick.asUInt
+
+  // Timer interrupt request.
+  io.mtip := mtime >= mtimecmp
 }
 
 object Clint {
