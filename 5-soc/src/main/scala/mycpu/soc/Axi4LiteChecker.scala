@@ -70,11 +70,16 @@ class Axi4LiteChecker(maxOutstanding: Int = 1) extends Module {
   // that breaks rule 5 is still exact in the cycle the assertion reports it.
   private val width = log2Ceil(maxOutstanding + 2) + 1
   val reads         = RegInit(0.U(width.W)) // AR transfers without their R
+
+  // 送到了、但還沒等到 B 的 AW 有幾個
   val addresses     = RegInit(0.U(width.W)) // AW transfers without their B
+
+  // 送到了、但還沒等到 B 的 W 有幾個
   val datas         = RegInit(0.U(width.W)) // W transfers without their B
 
   assert(!io.axi.r.valid || reads =/= 0.U, "AXI4-Lite: RVALID without an earlier AR transfer")
   assert(
+    // 照理來說，B出現了代表addresses和datas都不為0，如果其中一個是0，那就是B太早出現
     !io.axi.b.valid || (addresses =/= 0.U && datas =/= 0.U),
     "AXI4-Lite: BVALID before both the AW and the W transfer of the write"
   )
@@ -84,7 +89,7 @@ class Axi4LiteChecker(maxOutstanding: Int = 1) extends Module {
   val b_fire         = io.axi.b.fire
   val reads_next     = reads + io.axi.ar.fire - r_counted
   val addresses_next = addresses + io.axi.aw.fire - (b_fire && addresses =/= 0.U)
-  val datas_next = datas + io.axi.w.fire - (io.axi.b.valid && datas =/= 0.U)
+  val datas_next = datas + io.axi.w.fire - (io.axi.b.fire && datas =/= 0.U)
   reads     := reads_next
   addresses := addresses_next
   datas     := datas_next

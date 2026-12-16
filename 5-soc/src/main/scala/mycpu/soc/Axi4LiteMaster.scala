@@ -110,10 +110,105 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
   // same cycle. The slave may take AW before W, W before AW, or both together. All `VALID`s are
   // low while `live` is low (AMBA AXI4-Lite spec §A3.2.1 and §A3.3.1; bootcamp 3.2_interlude
   // (Decoupled); handout §T5.1).
-  ?
+
+
+  /*
+  T4 的 CPU 用的是一個簡單的記憶體介面（io.core）：
+    - CPU 送一個請求：位址，加上寫入資料和 wstrb。
+    - 過幾個 cycle，收到一個回應：讀到的資料，加上有沒有錯誤。
+  T5 要把 CPU 接到 AXI4-Lite 匯流排上。記憶體、UART、VGA 都掛在這條匯流排上。
+  - AXI4-Lite 的規則比 CPU 的介面複雜：它有 5 條通道，每條都有自己的 valid / ready。
+
+  * Axi4LiteMaster 這個模組 = 翻譯器
+    左邊接 CPU（io.core），右邊接 AXI 匯流排（io.axi）。
+    把 CPU 的請求翻成 AXI 的格式送出去，再把 AXI 的回應翻回 CPU 的格式。
+  */
+
+  /*
+  slave = 接收請求、做事、再回應的裝置。
+  - 它不會自己發請求，只會等 master 來找它。
+  - 每個 slave 佔一段位址。CPU 用 lw / sw 存取那段位址，就是在找那個 slave。
+
+  T5 的 7 個 slave:
+  0x0000_1000 boot ROM：開機程式。CPU 一開機先跑這裡
+  0x0200_0000 CLINT：T3 的計時器（mtime、timer interrupt）
+  0x1000_0000 UART：印字、收鍵盤輸入
+  0x1000_1000 SimCtrl：只在模擬時用，例如通知模擬結束
+  0x2000_0000 VGA：畫面
+  0x2010_0000 phone：一個小螢幕和它的輸入
+  0x8000_0000 RAM：記憶體，程式和資料都在這裡
+  */
+
+  /*
+  AXI4-Lite：CPU 和記憶體/周邊之間的「匯流排規則」。它有 5 條通道：
+  AR：送「我要讀哪個位址」// AR 通道 -> 也就是AR負責送要讀的位址
+  R：送回「讀到的資料」 // 要讀的資料走R: 記憶體 to master
+  AW：送「我要寫哪個位址」 // AW 通道 -> 也就是AW負責送要寫的位址
+  W：送「要寫的資料」 // 要寫的資料走W: master to 記憶體
+  B：寫入記憶體做完之後，記憶體用B通道告訴master「寫完了」(只有回傳這個回應碼) // 記憶體 to master
+  VALID：送的那一方說「我這裡有東西要給你」。
+  READY：收的那一方說「我現在可以收」。
+  一次傳送成功：VALID 和 READY 同一個 cycle 都是 1，跟 T4 的 fire 一樣。
+  */
+
+  /*
+  - start_read: 一個讀取請求剛開始的那一個 cycle 是 1，其他 cycle 都是 0
+  - ar_wait:
+    讀取位址已經在送了，但記憶體還沒收。
+    初始值是 0。
+    因為它是 register，模板裡 ar_wait := ... 設定的是它下一個 cycle 的值。
+  - io.axi.ar.valid: 這個模組告訴記憶體「AR 通道上現在有一個讀取位址要給你」。
+    是 1 的時候，記憶體可以從 io.axi.ar.bits.addr 拿到位址
+  - io.axi.ar.ready: 記憶體告訴這個模組「我這個 cycle 可以收讀取位址」。
+    valid 和 ready 同一個 cycle 都是 1，位址才算真的送到記憶體。
+*/
+
+  // ---- AR 通道 ----
+
+  // (1) ar.valid：AR 通道上現在有沒有讀取位址要送給記憶體
+  // live 不在 reset(整個電路的重置訊號。reset=1 的期間，所有 register 都回到初始值，電路還不能正常工作)中
+  // 換句話說，live=1不重置，可以正常工作；live=0正在重置
+  //     條件：不在重置中，而且「讀取剛開始」或「位址還在等記憶體收」
+  io.axi.ar.valid := live && ( start_read || ar_wait )
+
+  // (2) ar_wait：下一個 cycle，讀取位址是否還在等記憶體收
+  //     設成 1：這個 cycle 送了位址（ar.valid=1），但記憶體沒收（ar.ready=0）
+  //     設成 0：這個 cycle 記憶體收了（ar.ready=1）
+  // 每條通道的 valid，要從請求開始那個 cycle 一直維持 1，直到對方 ready=1 的那個 cycle
+  when ( io.axi.ar.valid && !io.axi.ar.ready ) {
+    ar_wait := true.B
+  }.elsewhen ( io.axi.ar.ready ) { // ready代表收的那一方，也就是記憶體現在可以收位址
+    ar_wait := false.B
+  }
+
+  // ---- AW 通道 ----
+
+  io.axi.aw.valid := live && ( start_write || aw_wait )
+
+  when ( io.axi.aw.valid && !io.axi.aw.ready ) {
+    aw_wait := true.B
+  }.elsewhen ( io.axi.aw.ready ) {
+    aw_wait := false.B
+  }
+
+  // ---- W 通道 ----
+
+  io.axi.w.valid := live && ( start_write || w_wait )
+
+  when ( io.axi.w.valid && !io.axi.w.ready ) {
+    w_wait := true.B
+  }.elsewhen ( io.axi.w.ready ) {
+    w_wait := false.B
+  }
+
+
   if (mutant.contains("drop-awvalid")) when(!start_write)(io.axi.aw.valid := false.B)
 
-  io.axi.r.ready := true.B
+  // ---- R 通道 ----
+  // 由於送東西的是記憶體，所以valid是由記憶體決定
+  io.axi.r.ready := true.B // 永遠是1，代表記憶體什麼時候送回來，master都當場收下
+
+  // ---- B 通道 ----
   io.axi.b.ready := true.B
 
   // [CA26: Exercise 5.1] The master: each VALID until its own READY, and the response to the core
@@ -121,10 +216,32 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
   // channel is valid (`answered`). `error` tells the core that the access failed, for every
   // response code that means failure, on the channel that belongs to the transaction (AMBA
   // AXI4-Lite spec §A3.4.4, "Read and write response structure"; handout §T5.1).
-  val resp = ?
+
+
+  /*
+  記憶體做完之後，會送回一個回應碼（2 個 bit），說明這次成功還是失敗。
+  回應碼從哪條通道回來，要看這次是讀還是寫：
+  - 讀：在 R 通道，io.axi.r.bits.resp
+  - 寫：在 B 通道，io.axi.b.bits.resp
+  resp 要選出這一次的回應碼。
+  */
+  // resp：這一次的回應碼。寫入拿 B 通道的，讀取拿 R 通道的
+  // 目前這一筆是寫入就是1，讀取就是0
+  val resp = Mux( is_write, io.axi.b.bits.resp, io.axi.r.bits.resp )
+
   io.core.resp.valid      := answered
   io.core.resp.bits.rdata := io.axi.r.bits.data
-  io.core.resp.bits.error := ?
+
+  /*
+  CPU 只想知道一件事：這次存取失敗了沒（1 = 失敗，0 = 成功）。
+  失敗的話，CPU 會把它變成 access fault 例外（T3 學過的 trap）
+
+  - 0 = Axi4Lite.Resp.Okay：成功
+  - 2 = Axi4Lite.Resp.SlvErr：記憶體或裝置收到了，但回報錯誤
+  - 3 = Axi4Lite.Resp.DecErr：這個位址根本沒有裝置
+  - 1 在 AXI4-Lite 裡不存在
+  */
+  io.core.resp.bits.error := resp =/= Axi4Lite.Resp.Okay.U || resp === Axi4Lite.Resp.SlvErr.U || resp === Axi4Lite.Resp.DecErr.U
 }
 
 /** The names that [[Axi4LiteMaster]] knows. */

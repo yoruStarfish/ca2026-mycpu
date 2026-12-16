@@ -64,7 +64,34 @@ class Axi4LiteReadChannel(syncData: Boolean) extends Module {
     // `RREADY` can put any number of cycles later. With no wait states, the memory delivers one
     // word per cycle to a master that keeps `RREADY` high (`Axi4LiteRamSpec` counts the cycles;
     // handout §T5.4; bootcamp 2.4).
-    ?
+
+    // (1) kept：在 io.data 有效的那個 cycle，把它存起來，之後的 cycle 用
+
+    /*
+    io.data：記憶體讀出的資料，只在 fresh = 1 的 cycle 有效
+    fresh：這個 cycle 的 io.data 有效（上一個 cycle 剛收下 AR） val fresh = RegNext(io.ar.fire, false.B)
+    kept：register，要你用來存資料
+    io.r.bits.data：要你給值，R 通道送出的資料
+    */
+
+    /*
+    IF 讀出的指令，下一個 cycle IF 就去抓下一條了。
+    所以要存進 IF/ID pipeline register，ID 才能繼續用。
+    kept 也是同樣的道理。
+
+    IF/ID pipeline register 不是每個 cycle 都要存。
+    只有 IF 真的抓到一條指令的那個 cycle，才要把指令存進去。
+    如果 IF 這個 cycle 沒抓（例如 stall），記憶體輸出的東西沒有意義，就不能存，否則會蓋掉 IF/ID 裡原本的指令。
+    所以 pipeline 需要一個訊號說「這個 cycle 記憶體的輸出是有效的指令」，有它才存。
+    這就是fresh。
+    */
+
+    when ( fresh ) { kept := io.data }
+
+    // (2) R 送出的資料
+    //     io.data 有效的那個 cycle → 直接用 io.data（kept 這個 cycle 還沒存進去）
+    //     之後的 cycle            → 用存起來的 kept
+    io.r.bits.data := Mux( fresh, io.data, kept )
   } else {
     io.r.bits.data := RegEnable(io.data, io.ar.fire)
   }
