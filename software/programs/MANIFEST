@@ -32,7 +32,12 @@ dhrystone  user     T1
 duremark   user     T1
 ecall      privileged T3
 irqtrap    privileged T3
+irqdiv     privileged T3
+t3q3       privileged T3
 hazards    user     T4
+t4q2       user     T4
+t4q3       user     T4
+t5q3       privileged T5
 perf       privileged T3
 vgatest    vga      T5
 nyancat    vga      T5
